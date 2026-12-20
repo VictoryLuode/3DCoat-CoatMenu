@@ -48,7 +48,7 @@ def apply_labels() -> None:
 def _config() -> MenuConfig:
     # ensure_config also regenerates launchers + menu XML if the config changed
     # on disk (e.g. the file was copied in by hand).
-    return menus.ensure_config()
+    return menus.popup_config()
 
 
 def show_main_menu(script_path: str = "") -> None:
@@ -101,7 +101,6 @@ def show_list(key: str, script_path: str = "") -> None:
             return
         # The id 3DCoat knows it by - the same one its launcher file is named after.
         candidates = [menu_id for menu_id, lst in menu_ids(config) if lst is target]
-        candidates += [target.hotkey_id]
         if script_path:
             candidates.append("execute:" + script_path)
         vk = find_trigger_vk(candidates)

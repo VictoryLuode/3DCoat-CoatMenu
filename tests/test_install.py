@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -179,13 +180,15 @@ print("== a menus file we cannot read is never written over ==")
 bad_text = '{"version": 1, "menus": [ {oops\n'
 with open(config_path, "w", encoding="utf-8", newline="\n") as fh:
     fh.write(bad_text)
+backup = Path(DOCS, "3DCoat", "CoatMenu-menus-backup.json")
+backup.write_text(json.dumps(mine), encoding="utf-8")
 result = run()
-check(result.returncode == 0, "install still exits 0")
-check(result.stdout.count("unreadable") >= 1, "and says so out loud")
-with open(config_path, encoding="utf-8") as fh:
-    check(fh.read() == bad_text, "the file is byte-for-byte what it was")
-check(any(n.startswith("menus.json.unreadable-") for n in os.listdir(os.path.dirname(config_path))),
-      "with a dated copy kept beside it")
+check(result.returncode != 0 and "unreadable" in result.stdout, "damaged menus stop installation")
+copies = list(Path(config_path).parent.glob("menus.json.unreadable-*"))
+check(len(copies) == 1 and copies[0].read_bytes() == bad_text.encode(), "original bytes quarantined")
+check(run().returncode != 0 and run("--uninstall").returncode != 0 and
+      not Path(config_path).exists() and copies[0].exists(), "no restore or removal during recovery")
+Path(config_path).write_text(json.dumps(mine), encoding="utf-8")
 
 print("== uninstall ==")
 result = run("--uninstall")
@@ -329,6 +332,39 @@ check(result.returncode == 0, f"a retry after the problem is gone exits 0 ({resu
 check(not os.path.isdir(ext3), "and removes the folder")
 check(os.path.isfile(BACKUP3) and open(BACKUP3, encoding="utf-8").read() == menus_before,
       "with the lists parked in a backup beside the 3DCoat folder")
+
+print("== independent 2026 profile beside an older build ==")
+from unittest.mock import patch
+from coatmenu.core import paths as runtime_paths
+
+with tempfile.TemporaryDirectory() as tmp:
+    old = Path(tmp) / "3DCoat"
+    new = Path(tmp) / "3DCoat2026"
+    for root in (old, new):
+        (root / "UserPrefs").mkdir(parents=True)
+    backup_name = "CoatMenu-menus-backup.json"
+    (old / backup_name).write_text(json.dumps(edited), encoding="utf-8")
+
+    def invoke(target, *args):
+        return subprocess.run([sys.executable, INSTALL, "--documents", str(target), *args],
+                              capture_output=True, text=True)
+
+    check(invoke(tmp).returncode == 2, "ambiguous install asks for a specific profile")
+    check(invoke(new).returncode == 0, "install directly into the 2026 profile")
+    scripts = new / "UserPrefs" / "Scripts"
+    extension = scripts / "cExtensions" / "CoatMenu"
+    xml = scripts / "ExtraMenuItems" / "CoatMenu.xml"
+    check(xml.is_file() and not (new / "3DCoat").exists(), "no nested profile")
+    check(not (old / "UserPrefs" / "Scripts").exists(), "older scripts untouched")
+    config = extension / "data" / "menus.json"
+    check(kept_name not in config.read_text(encoding="utf-8"), "no cross-profile restore")
+    with patch.dict(os.environ, COATMENU_EXTENSION_DIR=str(extension), COATMENU_DATA_ROOT=""):
+        check(Path(runtime_paths.menu_xml_path()) == xml, "installed runtime uses its own profile")
+    check(invoke(tmp, "--uninstall").returncode == 2 and config.exists(), "ambiguous uninstall stops")
+    check(invoke(new, "--uninstall").returncode == 0 and (new / backup_name).exists(),
+          "backup stays with 2026")
+    check(json.loads((old / backup_name).read_text(encoding="utf-8")) == edited,
+          "older backup untouched")
 
 print()
 if failures:

@@ -69,6 +69,8 @@ The editor — every menu is a row on the left, the command catalog on the right
 
 ## Install
 
+**Compatibility:** Windows installer support for separate 2026 profiles has been tested in isolation. Live 2026 verification is pending.
+
 **Requirements:** 3D-Coat 2025 (it ships its own Python 3.11 + PySide6 — nothing to
 install). The installer itself only needs Python 3.8+, and it runs on 3D-Coat's own
 interpreter when that can be found.
@@ -96,14 +98,29 @@ Updating a copy that Option 2 installed? Use Option 2 for that update.
 ### Option 2 — the release zip and `install.cmd`
 
 1. Download `CoatMenu-v<version>.zip` from Releases and unzip it anywhere.
-2. Double-click `install\install.cmd` — it runs on 3D-Coat's own Python (any
-   `python-*` folder inside 3D-Coat's data folder, whichever version it is), asks
-   Windows where `Documents` is, and only falls back to the `py` launcher or a
-   `python` on `PATH` after checking that the candidate actually runs. Nothing
-   outside 3D-Coat's user folder is touched.
+2. Double-click `install\install.cmd`. It probes Python under 3DCoat folders in
+   `ProgramData` and Documents, then tries the Windows `py` launcher and PATH.
+   If detection fails, run `install\install.py` with an available Python 3.8+.
 3. Restart 3D-Coat — or open **Windows ▸ Panels ▸ Extensions** and hit **Start** to
    avoid a restart.
 4. Open **Scripts ▸ CoatMenu ▸ Show CoatMenu**.
+
+### Separate 2025 and 2026 profiles
+
+Start the intended build once. If several profiles exist, the installer lists
+them and stops before writing. Pass the exact folder containing `UserPrefs`,
+including any custom location set in `doc_folder.txt`. For example, in PowerShell
+from the extracted CoatMenu folder, if your profile is named `3DCoat2026`:
+
+```powershell
+.\install\install.cmd --documents "$HOME\Documents\3DCoat2026"
+```
+
+Use the same path with `--uninstall`. Each profile keeps its own menu backup.
+If the extension still fails, note the exact build and installation method.
+Check `python_error.txt` and `CoatMenu.log` in that profile, or run
+**Scripts > CoatMenu > CoatMenu_Doctor** if available. Remove personal paths
+before sharing log excerpts.
 
 ### Binding a key
 
@@ -122,7 +139,7 @@ Nothing here hard-codes a path:
 |---|---|
 | 3D-Coat's user data | `coat.io.dataPath()` at runtime (checked for a `UserPrefs` folder, never assumed); the installer asks the registry where `Documents` is, then the usual spots (and OneDrive), and takes `--documents DIR` / `COATMENU_DOCUMENTS` |
 | 3D-Coat's program folder | `coat.io.installPath()`, falling back to the path in the user folder's `executable.txt` |
-| 3D-Coat's own Python | any `python-*` folder in its data folder; every candidate has to run before it is used |
+| 3D-Coat's own Python | product folders under ProgramData or Documents; every candidate has to run before it is used |
 | The extension itself | from its own location (inferred from `paths.py`) |
 
 ### Option 3 — from a checkout

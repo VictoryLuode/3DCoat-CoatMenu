@@ -16,6 +16,7 @@ scripts, the menu XML and (in a running 3DCoat) the menu items themselves.
 from __future__ import annotations
 
 import json
+from copy import deepcopy
 import os
 import re
 
@@ -192,9 +193,9 @@ class CoatMenuEditor(QWidget):
     def __init__(self, config: MenuConfig | None = None) -> None:
         super().__init__(None)
         self._explicit_config = config is not None
-        self._config = config or menus.get_config()
+        self._config = config or deepcopy(menus.get_config())
         self._index = 0
-        self._sources_loaded = False
+        self._source_rows = []
         self._drag_offset: QPoint | None = None
         self._dirty = False
         self._preview = None
@@ -398,7 +399,7 @@ class CoatMenuEditor(QWidget):
 
         self._search = QLineEdit()
         self._search.setPlaceholderText("filter")
-        self._search.textChanged.connect(self.reload_sources)
+        self._search.textChanged.connect(self._filter_sources)
         box.addWidget(self._search)
 
         self._source_list = QListWidget()
@@ -508,8 +509,15 @@ class CoatMenuEditor(QWidget):
         # the singleton reads back from disk - and it keeps un-saved edits, so
         # stepping aside (switching applications) never throws work away.
         if not self._explicit_config and not self._dirty:
-            self._config = menus.get_config()
+            self._config = deepcopy(menus.popup_config())
+            if self._state() != self._baseline:
+                self._baseline = self._state()
+                self._undo.clear()
+                self._redo.clear()
+                self._push_state()
         self.reload_menus()
+        if not self.isVisible():
+            self.reload_sources()
         if self._dirty:
             self.set_status("un-saved edits kept - press Save & apply")
         self.center_on_screen()
@@ -1297,9 +1305,7 @@ class CoatMenuEditor(QWidget):
     def reload_sources(self) -> None:
         if self._source_list is None:
             return
-        needle = self._search.text().strip().lower()
         kind = self._source_kind.currentIndex()
-        self._source_list.clear()
         rows: list[tuple[str, str, str, str]] = []  # text, cid, label, item kind
 
         if kind == 0:
@@ -1322,8 +1328,15 @@ class CoatMenuEditor(QWidget):
                 rows.append((entry.label, entry.cid, os.path.basename(entry.cid),
                              SCRIPT))
 
+        self._source_rows = rows
+        self._filter_sources()
+
+    def _filter_sources(self) -> None:
+        """Typing filters the current source without rescanning disk."""
+        needle = self._search.text().strip().lower()
+        self._source_list.clear()
         shown = 0
-        for text, cid, label, item_kind in rows:
+        for text, cid, label, item_kind in self._source_rows:
             if needle and needle not in text.lower():
                 continue
             node = QListWidgetItem(text)
@@ -1337,10 +1350,9 @@ class CoatMenuEditor(QWidget):
             shown += 1
             if shown >= 2000:
                 break
-        self._sources_loaded = True
         self._add_all.setText(f"Add all ({shown})")
         self._add_all.setEnabled(shown > 0)
-        self.set_status(f"{shown} of {len(rows)} source(s)")
+        self.set_status(f"{shown} of {len(self._source_rows)} source(s)")
 
     # ------------------------------------------------------------------
     # load / save
@@ -1406,6 +1418,7 @@ class CoatMenuEditor(QWidget):
             self._config = imported
             self._index = 0
             self.reload_menus()
+            self._mark_dirty()
             self.set_status("Imported - press Save & apply to keep it")
         except Exception as exc:
             self.set_status(f"Import failed: {exc}")

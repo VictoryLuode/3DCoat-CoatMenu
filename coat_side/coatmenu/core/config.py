@@ -481,7 +481,12 @@ def quarantine_unreadable(path: str, stamp: str | None = None) -> str:
     """
     if not os.path.isfile(path) or config_readable(path):
         return ""
-    target = f"{path}{UNREADABLE_TAG}{stamp or time.strftime('%Y%m%d-%H%M%S')}"
+    base = f"{path}{UNREADABLE_TAG}{stamp or time.strftime('%Y%m%d-%H%M%S')}"
+    target = base
+    index = 0
+    while os.path.lexists(target):
+        index += 1
+        target = f"{base}-{index}"
     try:
         os.replace(path, target)
     except OSError:

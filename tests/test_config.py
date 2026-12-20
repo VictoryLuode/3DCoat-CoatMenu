@@ -79,6 +79,13 @@ print("== two names that slugify alike still get one menu each ==")
 # show_list('<slug>'), and the lookup matched Menu.slug - the same string for both
 # names - so it opened the first menu, or nothing at all. The id a menu is known by
 # (launcher file, command id, hotkey id) now comes from one place: menu_ids().
+reserved = MenuConfig(menus=[Menu(name=n) for n in
+                      ("Show", "editor", "Doctor", "Cut", "cut", "Cut-2", "CUT")])
+entries = registry.menu_entries(reserved, "ext", "scripts")
+check(len({key.casefold() for key, _, _ in entries}) == len(entries),
+      "case-only differences, suffixes and built-in action names never collide")
+check(all(registry.find_menu(reserved, key) is menu for key, menu in registry.menu_ids(reserved)),
+      "every generated id selects its own menu")
 clash = MenuConfig(menus=[Menu(name="Cut & Fill"), Menu(name="Cut__Fill"),
                           Menu(name="Shade")])
 _slugs = [slug for slug, _ in registry.menu_slugs(clash)]

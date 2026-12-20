@@ -58,7 +58,9 @@ if SOURCE_DIR not in sys.path:
     sys.path.insert(0, SOURCE_DIR)
 
 from coatmenu.core import menus_registry, presets  # noqa: E402
-from coatmenu.core.config import MenuConfig, UNREADABLE_TAG, starter_config  # noqa: E402
+from coatmenu.core.config import (  # noqa: E402
+    MenuConfig, config_readable, quarantine_unreadable, starter_config, unreadable_copies,
+)
 
 
 def _registry_documents() -> list[str]:
@@ -91,27 +93,25 @@ def _registry_documents() -> list[str]:
     return out
 
 
-def data_folder(documents: str) -> str:
-    """3DCoat's data folder inside *documents* (``3DCoat``, or a suffixed name).
-
-    Newer versions use ``3DCoat``; an older one may add a suffix, so the folder is
-    recognised by holding a ``UserPrefs`` folder rather than by its exact name.
-    Returns ``""`` when there is none.
-    """
-    exact = os.path.join(documents, "3DCoat")
-    if os.path.isdir(os.path.join(exact, "UserPrefs")):
-        return exact
+def data_folders(documents: str) -> list[str]:
+    """Accept a specific profile, including a custom doc_folder.txt location."""
+    if os.path.isdir(os.path.join(documents, "UserPrefs")):
+        return [documents]
     try:
         names = sorted(os.listdir(documents))
     except OSError:
-        return ""
-    for name in names:
-        if not name.lower().startswith("3dcoat"):
-            continue
-        candidate = os.path.join(documents, name)
-        if os.path.isdir(os.path.join(candidate, "UserPrefs")):
-            return candidate
-    return ""
+        return []
+    return [os.path.join(documents, name) for name in names
+            if name.lower().startswith("3dcoat")
+            and os.path.isdir(os.path.join(documents, name, "UserPrefs"))]
+
+
+def data_folder(documents: str) -> str:
+    folders = data_folders(documents)
+    if len(folders) > 1:
+        raise ValueError("Multiple 3DCoat profiles. Pass --documents with one of these paths:\n"
+                         + "\n".join(folders))
+    return folders[0] if folders else ""
 
 
 def default_documents() -> str:
@@ -155,7 +155,7 @@ def default_documents() -> str:
         if candidate in seen:
             continue
         seen.add(candidate)
-        if data_folder(candidate):
+        if data_folders(candidate):
             return candidate
     # Nothing looked familiar: hand back the plain Documents and let install() warn.
     return os.path.normpath(candidates[0]) if candidates else os.path.join(home, "Documents")
@@ -311,27 +311,24 @@ def _uses_old_key(path: str) -> bool:
     return isinstance(data, dict) and "menus" not in data
 
 
-def _unreadable(path: str) -> str:
-    """The path itself when it exists but cannot be parsed as JSON, else "".
-
-    A config we cannot read is the one case where writing "a fresh starter" would
-    destroy menus the user built by hand - so the installer refuses to write it
-    instead. The file is usually recoverable (a stray edit, a half-synced copy);
-    replacing it silently is not.
-    """
-    if not os.path.isfile(path):
-        return ""
-    try:
-        with open(path, encoding="utf-8") as fh:
-            json.load(fh)
-    except Exception:
-        return path
-    return ""
+def _needs_recovery(ext: str) -> bool:
+    """Do not install, restore a backup or remove files during recovery."""
+    path = os.path.join(ext, "data", "menus.json")
+    if not config_readable(path):
+        kept = quarantine_unreadable(path) or path
+    elif not os.path.exists(path) and unreadable_copies(path):
+        kept = unreadable_copies(path)[-1]
+    elif not os.path.exists(path) and not config_readable(os.path.join(ext, "data", "lists.json")):
+        kept = os.path.join(ext, "data", "lists.json")
+    else:
+        return False
+    print(f"CoatMenu: unreadable menu data preserved at {kept}. Repair {path} before retrying.")
+    return True
 
 
 def _menus_backup_path(documents: str) -> str:
-    """Where an uninstall parks the user's lists, beside the 3DCoat folder."""
-    return os.path.join(documents, "3DCoat", f"{EXTENSION_NAME}-menus-backup.json")
+    """Where an uninstall parks the user's lists, in the selected profile."""
+    return os.path.join(paths(documents)["data"], f"{EXTENSION_NAME}-menus-backup.json")
 
 
 def _load_or_create_config(ext_dir: str, documents: str) -> tuple[MenuConfig, str | None]:
@@ -356,7 +353,7 @@ def _load_or_create_config(ext_dir: str, documents: str) -> tuple[MenuConfig, st
     # back instead of quietly starting over from the built-in set. Never over a
     # config we just read - that case returned above.
     backup = _menus_backup_path(documents)
-    if os.path.exists(backup):
+    if os.path.exists(backup) and config_readable(backup):
         try:
             restored = MenuConfig.load(backup)
         except Exception:
@@ -375,14 +372,11 @@ def _load_or_create_config(ext_dir: str, documents: str) -> tuple[MenuConfig, st
 def install(documents: str) -> int:
     p = paths(documents)
     if not data_folder(documents):
-        # Better a loud warning than a silent install into a folder 3DCoat never
-        # reads - its data folder can live anywhere (chosen on first run, or
-        # Documents redirected into OneDrive), and a portable install keeps
-        # UserPrefs inside the program folder.
-        print(f"CoatMenu: no 3DCoat data folder under {documents}")
-        print("  Let 3DCoat start once, then pass its data folder explicitly -")
-        print("  the folder that holds UserPrefs (see its executable.txt):")
-        print('    python install.py --documents "D:\\path\\to\\Documents"')
+        print(f"No 3DCoat profile found at {documents}. Start 3DCoat once, then "
+              "pass --documents with the folder containing UserPrefs.", file=sys.stderr)
+        return 2
+    if _needs_recovery(p["ext"]):
+        return 1
     for key in ("cExtensions", "extra_menu_items"):
         os.makedirs(p[key], exist_ok=True)
 
@@ -401,13 +395,9 @@ def install(documents: str) -> int:
     # 2. launcher scripts + menu XML from the user's config ---------------
     config_path = os.path.join(p["ext"], "data", "menus.json")
     legacy_path = os.path.join(p["ext"], "data", "lists.json")
-    broken = _unreadable(legacy_path) or _unreadable(config_path)
     config, restored_from = _load_or_create_config(p["ext"], documents)
-    # Built-in presets land once - a *missing* list is added, never an existing
-    # one touched, and never into a config we cannot read (that one is left
-    # exactly alone; see `broken`).
-    added_presets = [] if broken or config.dropped_entries else presets.install_presets(config)
-    rewrite = (not broken and not config.dropped_entries and
+    added_presets = [] if config.dropped_entries else presets.install_presets(config)
+    rewrite = (not config.dropped_entries and
                (added_presets or not os.path.exists(config_path) or _uses_old_key(config_path)))
     for candidate in (config_path, legacy_path):
         if rewrite and os.path.exists(candidate):
@@ -433,18 +423,7 @@ def install(documents: str) -> int:
     print(f"  files copied   : {copied}")
     if restored_from:
         print(f"  your lists     : restored from {restored_from}")
-    if broken:
-        quarantine = f"{broken}{UNREADABLE_TAG}{time.strftime('%Y%m%d-%H%M%S')}"
-        try:
-            shutil.copy2(broken, quarantine)
-        except OSError:
-            quarantine = ""
-        print(f"  ! unreadable   : {broken}")
-        print("                   left as it is - nothing in it was rewritten or removed")
-        if quarantine:
-            print(f"                   a copy is at {quarantine}")
-        print("                   fix or move the file, then run install again")
-    elif config.dropped_entries:
+    if config.dropped_entries:
         print("  ! truncated    : menus.json has menus or rows omitted while loading")
         print("                   left as it is - no presets were added and nothing was rewritten")
     if stale:
@@ -565,6 +544,8 @@ def _ensure_startup_entry(startup_path: str) -> bool:
 
 def uninstall(documents: str) -> int:
     p = paths(documents)
+    if _needs_recovery(p["ext"]):
+        return 1
     removed: list[str] = []
 
     # Keep the user's menus - an uninstall should not throw away their work. If that
@@ -622,14 +603,29 @@ def uninstall(documents: str) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Install or remove the CoatMenu 3DCoat extension.")
     parser.add_argument("--uninstall", action="store_true", help="remove CoatMenu files")
-    parser.add_argument("--documents", default=None, help="user Documents folder (tests)")
+    parser.add_argument("--documents", default=None, help="Documents or the exact folder containing UserPrefs")
     args = parser.parse_args(argv)
 
     documents = args.documents or default_documents()
     if not os.path.isdir(documents):
         print(f"error: Documents folder not found: {documents}", file=sys.stderr)
         return 2
-    return uninstall(documents) if args.uninstall else install(documents)
+    try:
+        root = data_folder(os.path.abspath(documents))
+    except ValueError as exc:
+        parser.error(str(exc))
+    if not root:
+        parser.error("Start 3DCoat once and pass --documents with the folder containing UserPrefs.")
+    # Read executable.txt and command definitions from the selected build.
+    previous = os.environ.get("COATMENU_DATA_ROOT")
+    os.environ["COATMENU_DATA_ROOT"] = root
+    try:
+        return uninstall(root) if args.uninstall else install(root)
+    finally:
+        if previous is None:
+            os.environ.pop("COATMENU_DATA_ROOT", None)
+        else:
+            os.environ["COATMENU_DATA_ROOT"] = previous
 
 
 if __name__ == "__main__":

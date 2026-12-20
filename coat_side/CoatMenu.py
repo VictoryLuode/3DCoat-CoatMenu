@@ -83,14 +83,12 @@ class CoatMenuExtension(cPy.cCore.cExtension):
     def onStartup(self) -> None:
         try:
             from coatmenu.core import menus
-            menus.ensure_config()
-            config = menus.get_config()
+            config = menus.ensure_config()
             # Installed from a .3dcpack there is no installer to run, and the
             # generated launchers / menu XML are not in the package (they depend on
             # the user's config, and the paths inside them are absolute). 3DCoat
             # reads both at startup, so bring them up to date here. Nothing is
             # rewritten when it is already current.
-            menus.sync_config(config, register=False)
             # Menu items (and the keys set in the editor) go in here, not from the
             # menu-building hook: see onExtendMenu.
             menus.register_menu_items(config)

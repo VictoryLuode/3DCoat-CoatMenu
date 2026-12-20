@@ -22,6 +22,9 @@ import subprocess
 import sys
 import tempfile
 import types
+import zipfile
+from pathlib import Path
+import xml.etree.ElementTree as ET
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -34,15 +37,27 @@ DOCS = tempfile.mkdtemp(prefix="coatmenu-installed-")
 LOG = os.path.join(tempfile.mkdtemp(prefix="coatmenu-log-"), "CoatMenu.log")
 os.environ["COATMENU_LOG_PATH"] = LOG
 
-# One CustomMenu entry so the starter config has something in it.
-MENU_DIR = os.path.join(DOCS, "3DCoat", "UserPrefs", "CustomMenu", "VoxelsCustom")
-os.makedirs(MENU_DIR, exist_ok=True)
-with open(os.path.join(MENU_DIR, "Resample.command"), "w", encoding="utf-8") as fh:
-    fh.write("Resample\n$Resample\nhint\n")
-
-result = subprocess.run([sys.executable, INSTALL, "--documents", DOCS],
-                        capture_output=True, text=True)
-EXT = os.path.join(DOCS, "3DCoat", "UserPrefs", "Scripts", "cExtensions", "CoatMenu")
+# Optional packaged-build check in an isolated second profile.
+artifact = os.environ.get("COATMENU_TEST_ARTIFACT")
+profile = Path(DOCS) / ("3DCoat2026" if artifact else "3DCoat")
+if artifact:
+    (Path(DOCS) / "3DCoat" / "UserPrefs").mkdir(parents=True)
+    for key in ("COATMENU_DATA_ROOT", "COATMENU_EXTENSION_DIR", "COATMENU_DATA_DIR"):
+        os.environ.pop(key, None)
+menu_dir = profile / "UserPrefs" / "CustomMenu" / "VoxelsCustom"
+menu_dir.mkdir(parents=True)
+(menu_dir / "Resample.command").write_text("Resample\n$Resample\nhint\n", encoding="utf-8")
+scripts = profile / "UserPrefs" / "Scripts"
+EXT = str(scripts / "cExtensions" / "CoatMenu")
+if artifact:
+    pack = artifact.endswith(".3dcpack")
+    with zipfile.ZipFile(artifact) as archive:
+        archive.extractall(profile if pack else DOCS)
+    if not pack:
+        INSTALL = str(Path(DOCS) / "CoatMenu" / "install" / "install.py")
+if not artifact or not pack:
+    subprocess.run([sys.executable, INSTALL, "--documents", str(profile) if artifact else DOCS],
+                   check=True)
 
 failures: list[str] = []
 
@@ -54,7 +69,6 @@ def check(condition: bool, label: str) -> None:
 
 
 print("== install into a throwaway tree ==")
-check(result.returncode == 0, f"installer exited 0 ({result.stderr.strip()[:120]})")
 check(os.path.isfile(os.path.join(EXT, "actions", "CoatMenu_Show.py")), "entries installed")
 
 # --- the environment 3DCoat would provide ----------------------------------
@@ -94,6 +108,19 @@ print("== the extension module imports ==")
 module = runpy.run_path(os.path.join(EXT, "CoatMenu.py"))
 check("CoatMenuExtension" in module, "extension class defined in the installed copy")
 check(isinstance(module.get("_extension"), Base), "extension instance registered")
+
+module["_extension"].onStartup()
+module["_extension"].preprocess()
+module["_extension"].postprocess()
+xml = scripts / "ExtraMenuItems" / "CoatMenu.xml"
+commands = ET.parse(xml).findall(".//Command")
+check(bool(commands) and all(c.text.startswith("script:") and
+      Path(c.text[7:]).is_file() and Path(EXT) in Path(c.text[7:]).parents for c in commands),
+      "registered XML points into this installed copy")
+check(bool(FAKE.menu_items), "startup inserts menu entries")
+if artifact:
+    check(not (Path(DOCS) / "3DCoat" / "UserPrefs" / "Scripts").exists(),
+          "no scripts written into the older profile")
 
 print("== clicking 'Show CoatMenu' runs the installed entry script ==")
 try:
@@ -168,6 +195,41 @@ app.processEvents()
 after = count_in_log("menu item: show")
 check(after == before + 2, f"two consecutive clicks both ran ({before} -> {after})")
 popup.hide_menu()
+
+print("== repeated triggers reuse only applied menus ==")
+from unittest.mock import patch
+from coatmenu.core import menus, hotkeys, paths
+with patch.object(menus, "sync", wraps=menus.sync) as sync_call:
+    menus.ensure_config()
+    current = menus.popup_config()
+    check(menus.popup_config() is current and sync_call.call_count == 1,
+          "unchanged menu opens skip disk synchronization")
+    target = Path(paths.config_path())
+    external = config_mod.MenuConfig.load(str(target))
+    external.menus[0].name = "Externally renamed"
+    external.save(str(target))
+    check(menus.popup_config().menus[0].name == "Externally renamed" and sync_call.call_count == 2,
+          "external changes refresh launchers exactly once")
+    menus.save_config(external, register=False)
+    external.menus[0].name = "Unsaved"
+    check(menus.popup_config().menus[0].name == "Externally renamed",
+          "editing after saving does not mutate the live popup")
+    xml.unlink()
+    menus.popup_config()
+    check(xml.exists(), "deleted menu XML is regenerated")
+hotkey_file = profile / "test-keys.xml"
+with patch.object(hotkeys, "read_bindings", wraps=hotkeys.read_bindings) as read:
+    hotkey_file.write_text("<OneHotKey><ID>Test</ID><Code>Q</Code></OneHotKey>", encoding="utf-8")
+    for _ in range(3):
+        vk = hotkeys.find_trigger_vk(["Test"], str(hotkey_file))
+    check(vk == ord("Q") and read.call_count == 1, "unchanged hotkeys parsed once")
+    replacement = profile / "replacement.xml"
+    replacement.write_text("<OneHotKey><ID>Test</ID><Code>W</Code></OneHotKey>", encoding="utf-8")
+    replacement.replace(hotkey_file)
+    check(hotkeys.find_trigger_vk(["Test"], str(hotkey_file)) == ord("W"),
+          "same-size hotkey replacement is picked up immediately")
+    hotkey_file.unlink()
+    check(hotkeys.find_trigger_vk(["Test"], str(hotkey_file)) == 0, "deleted bindings disappear")
 
 print("== the log tells the story ==")
 with open(LOG, encoding="utf-8") as fh:

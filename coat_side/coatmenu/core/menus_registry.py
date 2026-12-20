@@ -151,13 +151,18 @@ def menu_slugs(config: MenuConfig) -> list[tuple[str, Menu]]:
     the second menu was unreachable. A repeat gets a numeric suffix - in config
     order, so the slugs stay put as long as the menus keep their order.
     """
-    used: dict[str, int] = {}
+    used = {key[len(LAUNCHER_PREFIX):].casefold()
+            for key in (MAIN_MENU_ID, EDITOR_MENU_ID, DOCTOR_MENU_ID)}
     out: list[tuple[str, Menu]] = []
     for menu in config.menus:
         base = menu.slug
-        seen = used.get(base, 0)
-        used[base] = seen + 1
-        out.append((base if not seen else f"{base}-{seen + 1}", menu))
+        slug = base
+        suffix = 1
+        while slug.casefold() in used:
+            suffix += 1
+            slug = f"{base}-{suffix}"
+        used.add(slug.casefold())
+        out.append((slug, menu))
     return out
 
 
@@ -200,7 +205,7 @@ def write_entry_scripts(config: MenuConfig, entry_scripts_dir: str) -> tuple[lis
     """
     os.makedirs(entry_scripts_dir, exist_ok=True)
     pairs = menu_slugs(config)
-    wanted = {slug for slug, _ in pairs}
+    wanted = {os.path.normcase(slug) for slug, _ in pairs}
     written: list[str] = []
     removed: list[str] = []
 
@@ -216,7 +221,7 @@ def write_entry_scripts(config: MenuConfig, entry_scripts_dir: str) -> tuple[lis
         if not name.endswith(".py") or name == "__init__.py":
             continue
         stem = name[:-3]
-        if stem.startswith(LAUNCHER_PREFIX) and stem[len(LAUNCHER_PREFIX):] in wanted:
+        if stem.startswith(LAUNCHER_PREFIX) and os.path.normcase(stem[len(LAUNCHER_PREFIX):]) in wanted:
             continue  # ours, and the list is still there
         # Anything else here is a launcher for a list that is gone, or one from
         # the old unprefixed naming - the folder only ever holds our launchers.

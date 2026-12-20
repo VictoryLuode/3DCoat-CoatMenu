@@ -114,6 +114,15 @@ def data_root() -> str:
     if override:
         return override
 
+    # Installed from a pack, the extension itself identifies its profile even
+    # when the host returns a shared Documents folder or has no dataPath().
+    scripts = os.path.dirname(os.path.dirname(extension_root()))
+    profile = os.path.dirname(os.path.dirname(scripts))
+    expected = os.path.join(profile, "UserPrefs", "Scripts", "cExtensions")
+    if (os.path.normcase(os.path.dirname(extension_root())) == os.path.normcase(expected)
+            and os.path.isdir(expected)):
+        return profile
+
     home = os.path.expanduser("~")
     host_documents = ""
     candidates: list[str] = []
@@ -148,6 +157,15 @@ def data_root() -> str:
             return found
     # Nothing there yet (a machine where 3DCoat has not run): the usual place.
     return os.path.join(host_documents or os.path.join(home, "Documents"), "3DCoat")
+
+
+def file_stamp(path: str) -> tuple:
+    """Detect edits and atomic replacements, including a change of profile."""
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return (path, None)
+    return (path, stat.st_ino, stat.st_mtime_ns, stat.st_size)
 
 
 def scripts_dir(data_root_path: str | None = None) -> str:

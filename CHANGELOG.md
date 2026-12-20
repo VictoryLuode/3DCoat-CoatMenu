@@ -2,6 +2,20 @@
 
 All notable changes to CoatMenu. Versions are the git tags.
 
+## v0.7.1 — 2026-12-20
+
+- Fixed Windows installer discovery for 3D-Coat 2026 profiles and Python under
+  ProgramData. When multiple profiles are found, pass `--documents` with the
+  folder containing `UserPrefs`. Backups now stay with the selected profile.
+- Reduced repeat menu launch work by caching applied menus and hotkey lookups.
+  The editor loads commands on first open and filters them without rescanning.
+- Fixed launcher collisions with built-in actions and names differing only in
+  case. Unsaved edits stay separate from the active menus.
+- Updated the QuickTool and Shade starters using native commands. Existing
+  menus keep their customizations. Unreadable files are isolated for recovery.
+- Expanded diagnostics and regression tests. Tested with simulated 2026
+  profiles and offscreen Qt. Live 3D-Coat 2026 verification is still pending.
+
 ## v0.7.0 — 2026-09-23
 
 ### Added

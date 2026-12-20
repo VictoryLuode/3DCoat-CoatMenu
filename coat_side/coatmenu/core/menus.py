@@ -12,6 +12,7 @@ menus in sync with it:
 from __future__ import annotations
 
 import os
+from copy import deepcopy
 
 from coatmenu.core import paths
 from coatmenu.core.config import (
@@ -19,6 +20,7 @@ from coatmenu.core.config import (
     quarantine_unreadable,
     config_readable,
     starter_config,
+    unreadable_copies,
 )
 from coatmenu.core.hotkeys import read_bindings
 from coatmenu.core.menus_registry import (
@@ -34,6 +36,19 @@ from coatmenu.core.log import log
 MENU_NAME = "Scripts"
 
 _config: MenuConfig | None = None
+_synced = None
+
+
+def _stamp():
+    return tuple(paths.file_stamp(path) for path in
+                 (paths.config_path(), paths.entry_scripts_dir(), paths.menu_xml_path()))
+
+
+def popup_config() -> MenuConfig:
+    """Reuse the last applied menus until their files change."""
+    if _config is not None and _synced is not None and _stamp() == _synced:
+        return _config
+    return ensure_config()
 
 
 # ---------------------------------------------------------------------------
@@ -43,8 +58,9 @@ _config: MenuConfig | None = None
 
 def get_config(reload: bool = False) -> MenuConfig:
     """Current config (starts from the starter config when there is no file)."""
-    global _config
+    global _config, _synced
     if _config is None or reload:
+        _synced = None
         _config = MenuConfig.load(paths.config_path())
     return _config
 
@@ -72,15 +88,15 @@ def ensure_config() -> MenuConfig:
 
     Called at startup and after the editor saves.
     """
-    global _config
-    _migrate_config_name()
+    global _config, _synced
+    _synced = None
     path = paths.config_path()
+    if not os.path.exists(path) and unreadable_copies(path):
+        raise ValueError("Restore the quarantined menus.json before restarting CoatMenu")
+    _migrate_config_name()
     if not config_readable(path):
-        # Never trade his file for a starter: a config we cannot parse is moved
-        # aside, and the save below writes a fresh one at the canonical path. He
-        # gets a warning in the log (and in the doctor) instead of silent loss.
         moved = quarantine_unreadable(path)
-        log(f"menus.json unreadable - kept at {moved or path}; starting from a starter")
+        raise ValueError(f"Unreadable menus.json preserved at {moved or path}")
     existed = os.path.exists(path)
     _config = MenuConfig.load(path)
     if not _config.menus:
@@ -89,15 +105,19 @@ def ensure_config() -> MenuConfig:
         save_config(_config, register=False)
     else:
         sync_config(_config, register=False)
+        _synced = _stamp()
     return _config
 
 
 def save_config(config: MenuConfig, register: bool = True) -> dict:
     """Persist the config, regenerate launchers + XML, refresh 3DCoat's menu."""
-    global _config
-    _config = config
+    global _config, _synced
     config.save(paths.config_path())
-    return sync_config(config, register=register)
+    _synced = None
+    _config = deepcopy(config)
+    info = sync_config(_config, register=register)
+    _synced = _stamp()
+    return info
 
 
 def sync_config(config: MenuConfig, register: bool = True) -> dict:

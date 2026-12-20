@@ -160,19 +160,15 @@ def _list_from_rows(name: str, rows: list, mode: str = LIST) -> Menu:
 # 3DCoat's id table at all, so a row using them does nothing.)
 QUICKTOOL_MENU_ROWS: list = [
     # Synced with the menus the extension actually runs (tests/sync_defaults.py). The
-    # live copy also holds six rows from another extension (`[extension]Sculpt_Array`
+    # live copy also holds rows from another extension (`[extension]Sculpt_Array`
     # and friends) - this build cannot define those ids, and a shipped row must never
     # do nothing, so they stay out.
     {"header": "Object"},
     "Resample",
     {"id": "SmoothObject", "label": "Smooth All"},
     {"separator": True},
-    "RegularGizmo::ToCenterMass",
     {"id": "ToUniformSpaceAll", "label": "Make All Uniform"},
-    {"name": "Voxel Operator", "items": [
-        {"id": "SeparateHidden", "label": "Separate Hidden Volumes"},
-        {"id": "Invert_vox_visibility", "label": "Invert Volumes Visibility"},
-    ]},
+    {"id": "ToGlobalSpace", "label": "To Global Space"},
     {"separator": True},
     {"header": "Scena"},
     {"id": "DefineScaleCorrespondence", "label": "Scene Scale Master"},
@@ -187,11 +183,13 @@ SHADE_MENU_ROWS: list = [
         {"id": "$VIEW_SPECULAR_COLOR_ONLY", "label": "Specular Color"},
         {"id": "$VIEW_METALNESS_ONLY", "label": "Metalness"},
     ]},
-    # CastShadows sits on the wheel itself in the live menu, not in Shade Mode.
-    {"id": "$CastShadows", "label": "CastShadows", "position": "left"},
+    {"name": "Render", "expand": "inline", "position": "left", "items": [
+        {"id": "$CastShadows", "label": "CastShadows"},
+        {"id": "$GreyscaleLight", "label": "HDR Grey Mode"},
+    ]},
     {"name": "Shade Setting", "expand": "inline", "position": "top-left", "items": [
         {"id": "$BackfaceCulling", "label": "BackfaceCulling"},
-        {"id": "$GreyscaleLight", "label": "HDR Grey Mode"},
+        {"id": "RenderSculptSelection", "label": "Outline", "position": "left"},
     ]},
     {"name": "Overlay", "expand": "inline", "position": "bottom-left", "items": [
         {"id": "$SHOW_AXIS", "label": "Axis"},

@@ -18,6 +18,9 @@ candidate whose key is *currently held*.
 from __future__ import annotations
 
 import os
+from functools import lru_cache
+
+from coatmenu.core import paths
 
 from coatmenu.core.log import log
 
@@ -93,6 +96,14 @@ def read_bindings(path: str | None = None) -> list[dict]:
     except Exception as exc:
         log(f"hotkeys: cannot read {path or 'hotkeys file'}: {exc}")
         return []
+
+
+@lru_cache(maxsize=1)
+def _trigger_rows(stamp: tuple) -> tuple:
+    """Parse once per hotkey file revision. Key state is still polled live."""
+    return tuple((row["id"], row["code"]) for row in read_bindings(stamp[0]))
+
+
 def find_trigger_vk(candidates: list[str], path: str | None = None) -> int:
     """Virtual key currently used to launch us, or 0 if we cannot tell.
 
@@ -107,14 +118,15 @@ def find_trigger_vk(candidates: list[str], path: str | None = None) -> int:
     }
 
     bound: list[int] = []
-    for entry in read_bindings(path):
-        cid = entry["id"]
+    from coatmenu.core.catalog import hotkeys_path
+    stamp = paths.file_stamp(path or hotkeys_path())
+    for cid, code in _trigger_rows(stamp):
         matched = cid in wanted_ids
         if not matched and wanted_paths and cid.lower().startswith("execute:"):
             matched = _normalise_path(cid.split(":", 1)[1]) in wanted_paths
         if not matched:
             continue
-        vk = code_to_vk(entry["code"])
+        vk = code_to_vk(code)
         if vk:
             bound.append(vk)
 

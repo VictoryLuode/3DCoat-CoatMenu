@@ -10,6 +10,7 @@ our log. It is the first thing to read before guessing.
 from __future__ import annotations
 
 import os
+import sys
 import time
 
 from coatmenu import __version__
@@ -165,6 +166,10 @@ def report(config=None) -> str:
         "CoatMenu doctor",
         f"  version       : {__version__}",
         f"  time          : {time.strftime('%Y-%m-%d %H:%M:%S')}",
+        f"  Python        : {sys.version.split()[0]}",
+        f"  PySide6       : {getattr(sys.modules.get('PySide6'), '__version__', 'not loaded')}",
+        f"  program       : {catalog.install_root() or 'unknown'}",
+        f"  profile       : {paths.data_root()}",
         f"  extension     : {paths.extension_root()}",
         f"  data          : {paths.data_dir()}",
         f"  menus.json    : {config_line()}",
