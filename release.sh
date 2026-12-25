@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # release.sh — 把「发行 X.Y.Z」变成一次可重复的执行。
 #
-#   ./release.sh 0.2.1              改版本 → 校验 → 提交 → annotated tag → 打包 → push → gh release → 回读验证
+#   ./release.sh 0.2.1              改版本 → 校验 → 打包 → 提交 → annotated tag → push → gh release → 回读验证
 #   ./release.sh 0.2.1 --dry        只演练：显示会改哪些文件，一个字节都不写
-#   ./release.sh 0.2.1 --no-push    改 + 提交 + tag + 打包后停下，不 push
+#   ./release.sh 0.2.1 --no-push    改 + 打包 + 提交 + tag 后停下，不 push
 #
 # 跑这个脚本 ＝ 维护者已确认「发行 X.Y.Z」。版本号永远由维护者定；本脚本只把那句话
 # 变成机械动作，不必记任何命令。
@@ -11,10 +11,11 @@
 # 配置在 .version-bump.json：声明本仓的版本落点、CHANGELOG、打包命令、产物。
 #
 # 三条纪律：
-#   * 版本号的唯一真源是 git tag；本脚本把字面量投影到 tag 上，再由 verify.sh 断言相等。
+#   * 版本号以 coat_side/coatmenu/__init__.py 为准。变更记录和发布标签须一致。
 #   * tag 一律 annotated（lightweight 会被 git describe 忽略，实测会退回旧版本）。
 #   * gh release create 必须带 --verify-tag，否则 gh 在 tag 不存在时会自己造一个 lightweight tag。
-set -uo pipefail
+set -euo pipefail
+export PYTHONUTF8=1 PYTHONDONTWRITEBYTECODE=1
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$REPO"
@@ -36,16 +37,13 @@ die() { printf '\nrelease: %s\n' "$1" >&2; exit 1; }
 say() { printf '\n== %s\n' "$1"; }
 
 [ -n "$VERSION" ] || die "usage: ./release.sh <X.Y.Z> [--dry] [--no-push]"
-case "$VERSION" in
-  [0-9]*.[0-9]*.[0-9]*) ;;
-  *) die "version must look like X.Y.Z (got '$VERSION')" ;;
-esac
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "version must look like X.Y.Z"
 TAG="v$VERSION"
 
 [ -f .version-bump.json ] || die "no .version-bump.json here — this repo is not wired for release.sh"
 PY="$(command -v python || command -v python3 || true)"
 [ -n "$PY" ] || die "no python on PATH"
-[ -x ./verify.sh ] || die "./verify.sh is missing — releases go through it (see repo-conventions)"
+[ -f ./verify.sh ] || die "./verify.sh is missing — releases go through it (see repo-conventions)"
 
 cfg_get() {
   "$PY" -c "import json,sys;print(json.load(open('.version-bump.json',encoding='utf-8')).get(sys.argv[1]) or '')" "$1"
@@ -64,72 +62,53 @@ else
     die "working tree is not clean — commit or stash first"
   fi
   branch="$(git rev-parse --abbrev-ref HEAD)"
-  [ "$branch" = "main" ] || echo "   note: on branch '$branch', not 'main'"
+  [ "$branch" = "main" ] || die "release from main, currently on $branch"
   git rev-parse -q --verify "refs/tags/$TAG" >/dev/null && die "tag $TAG already exists"
   echo "   tree clean, tag $TAG free"
 fi
 
-./verify.sh --quick || die "verify.sh --quick failed — fix before releasing"
+bash ./verify.sh --quick || die "preflight verification failed"
+PKG="$(cfg_get package)"
+[ "$PKG" = "tools/make_release.py" ] && [ -f "$PKG" ] || die "missing package entry"
+ARTIFACTS=()
+while IFS= read -r path; do
+  ARTIFACTS+=("$path")
+done < <("$PY" -c 'import json,sys
+for path in json.load(open(".version-bump.json", encoding="utf-8"))["artifacts"]:
+    sys.stdout.buffer.write((path.format(version=sys.argv[1]) + "\n").encode("utf-8"))' "$VERSION")
+[ "${#ARTIFACTS[@]}" -eq 2 ] || die "expected ZIP and 3dcpack"
+[ "${ARTIFACTS[0]}" = "dist/CoatMenu-$TAG.zip" ] || die "unexpected zip"
+[ "${ARTIFACTS[1]}" = "dist/CoatMenu-$VERSION.3dcpack" ] || die "unexpected native pack"
+printf '   expected artifact: %s\n' "${ARTIFACTS[@]}"
 
 # ---------------------------------------------------------------- 2. 写版本
 say "2. apply version $VERSION"
 
 "$PY" - "$VERSION" $([ "$DRY" -eq 1 ] && echo --dry) <<'PYEOF' || die "version write failed"
 import datetime, json, pathlib, re, sys
+sys.path.insert(0, "tools")
+from verify_release import prepare_changelog
 
 ver = sys.argv[1]
 dry = "--dry" in sys.argv[1:]
-major, minor, patch = ver.split(".")
 cfg = json.loads(pathlib.Path(".version-bump.json").read_text(encoding="utf-8"))
-
-
-def sub(path, pattern, repl, label):
-    p = pathlib.Path(path)
-    with open(p, "r", encoding="utf-8", newline="") as fh:
-        s = fh.read()
-    new, n = re.subn(pattern, repl, s, flags=re.M)
-    if n == 0:
-        sys.exit(f"{path}: nothing matched for {label} — refusing to guess")
+version_file = pathlib.Path("coat_side/coatmenu/__init__.py")
+changelog = pathlib.Path("CHANGELOG.md")
+if [(t["kind"], t["path"]) for t in cfg.get("targets", [])] != [("py_version", str(version_file.as_posix()))]:
+    sys.exit("Unexpected release target")
+if cfg.get("changelog") != changelog.name:
+    sys.exit("Unexpected changelog location")
+current = version_file.read_bytes().decode("utf-8")
+updated, count = re.subn(r'^__version__\s*=\s*"[^"]+"', f'__version__ = "{ver}"', current, flags=re.M)
+if count != 1:
+    sys.exit("Expected one literal __version__")
+notes = prepare_changelog(changelog.read_bytes().decode("utf-8"), ver, datetime.date.today())
+for file, contents in [(version_file, updated), (changelog, notes)]:
     if dry:
-        print(f"   would update {path}  ({label})")
-        return
-    with open(p, "w", encoding="utf-8", newline="") as fh:
-        fh.write(new)
-    print(f"   updated {path}  ({label})")
-
-
-for t in cfg.get("targets", []):
-    kind = t["kind"]
-    if kind == "py_version":
-        sub(t["path"], r'^__version__\s*=\s*"[^"]+"', f'__version__ = "{ver}"', "py_version")
-    elif kind == "bl_info_tuple":
-        sub(t["path"], r'("version"\s*:\s*\()\d+,\s*\d+,\s*\d+(\))',
-            rf'\g<1>{major}, {minor}, {patch}\g<2>', "bl_info_tuple")
-    elif kind == "notes_heading":
-        sub(t["path"], r'^(#+ +[^\n]*?v?)\d+\.\d+\.\d+',
-            rf'\g<1>{ver}', "notes_heading")
+        print(f"   would update {file}")
     else:
-        sys.exit(f"unknown target kind '{kind}'")
-
-cl = cfg.get("changelog")
-if cl and pathlib.Path(cl).exists():
-    p = pathlib.Path(cl)
-    with open(p, "r", encoding="utf-8", newline="") as fh:
-        s = fh.read()
-    nl = "\r\n" if "\r\n" in s else "\n"
-    if re.search(rf'^#+ +v?{re.escape(ver)}\b', s, re.M):
-        print(f"   {cl}: a v{ver} heading is already there")
-    else:
-        today = datetime.date.today().isoformat()
-        entry = f"## v{ver} - {today}{nl}{nl}- {cfg.get('summary_placeholder', 'TODO: what changed')}{nl}{nl}"
-        m = re.search(r'^#+ +v?\d+\.\d+\.\d+', s, re.M)
-        new = (s[:m.start()] + entry + s[m.start():]) if m else (s.rstrip() + nl + nl + entry)
-        if dry:
-            print(f"   would prepend a v{ver} heading to {cl}")
-        else:
-            with open(p, "w", encoding="utf-8", newline="") as fh:
-                fh.write(new)
-            print(f"   prepended a v{ver} heading to {cl}")
+        file.write_bytes(contents.encode("utf-8"))
+        print(f"   updated {file}")
 PYEOF
 
 if [ "$DRY" -eq 1 ]; then
@@ -140,23 +119,26 @@ fi
 
 # ---------------------------------------------------------------- 3. 改完再验
 say "3. verify after the bump"
-./verify.sh --quick || die "verify.sh --quick failed after the bump — release aborted"
+bash ./verify.sh || die "post-bump verification failed"
 
-# ---------------------------------------------------------------- 4. 提交 + annotated tag
-say "4. commit + annotated tag"
-git add -A
-git commit -q -m "chore(release): $VERSION" || die "commit failed (nothing to commit?)"
-git tag -a "$TAG" -m "$TAG"
-echo "   committed and tagged $TAG (annotated)"
+say "4. build and verify both packages"
+"$PY" "$PKG" "$VERSION" || die "packaging failed"
+"$PY" tools/verify_release.py "$VERSION" || die "package read-back failed"
+for artifact in "${ARTIFACTS[@]}"; do
+  [ -s "$artifact" ] || die "missing release file: $artifact"
+done
 
-# ---------------------------------------------------------------- 5. 打包
-PKG="$(cfg_get package)"
-if [ -n "$PKG" ]; then
-  say "5. package"
-  bash -c "$PKG $VERSION" || die "packaging failed — the tag exists locally but nothing was pushed"
+say "5. commit only the version and changelog, then tag"
+FILES=(coat_side/coatmenu/__init__.py CHANGELOG.md)
+git add -- "${FILES[@]}"
+if git diff --cached --quiet -- "${FILES[@]}"; then
+  echo "   version $VERSION is already committed, tagging HEAD"
 else
-  say "5. package  (none declared)"
+  git commit --only -q -m "chore(release): $VERSION" -- "${FILES[@]}" || die "commit failed"
 fi
+git tag -a "$TAG" -m "$TAG" || die "tag creation failed"
+[ "$(git cat-file -t "$TAG")" = "tag" ] || die "expected an annotated tag"
+[ "$(git rev-parse "$TAG^{commit}")" = "$(git rev-parse HEAD)" ] || die "tag target mismatch"
 
 # ---------------------------------------------------------------- 6. push
 if [ "$PUSH" -eq 1 ]; then
@@ -169,50 +151,31 @@ fi
 
 # ---------------------------------------------------------------- 7. release notes + gh release
 NOTES="$(mktemp)"
-NOTES_SRC="$(cfg_get notes_source)"
-[ -n "$NOTES_SRC" ] || NOTES_SRC="$(cfg_get changelog)"
-[ -n "$NOTES_SRC" ] || NOTES_SRC="CHANGELOG.md"
-"$PY" - "$VERSION" "$NOTES" "$NOTES_SRC" <<'PYEOF' 2>/dev/null
-import pathlib, re, sys
-ver, out, src = sys.argv[1], sys.argv[2], sys.argv[3]
-p = pathlib.Path(src)
-text = p.read_text(encoding="utf-8", errors="replace") if p.exists() else ""
-m = re.search(rf'^#+ +[^\n]*?v?{re.escape(ver)}[^\n]*\n', text, re.M)
-if m:
-    rest = text[m.end():]
-    nxt = re.search(r'^#+ +v?\d+\.\d+\.\d+', rest, re.M)
-    body = rest[:nxt.start()] if nxt else rest
-else:
-    body = text
-pathlib.Path(out).write_text((body.strip() or f"Release {ver}") + "\n", encoding="utf-8")
+trap 'rm -f "$NOTES"' EXIT
+NOTES_ARG="$(cygpath -m "$NOTES" 2>/dev/null || printf '%s' "$NOTES")"
+"$PY" - "$VERSION" "$NOTES_ARG" <<'PYEOF'
+import pathlib, sys
+sys.path.insert(0, "tools")
+from verify_release import release_notes
+
+text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+pathlib.Path(sys.argv[2]).write_text(release_notes(text, sys.argv[1]), encoding="utf-8")
 PYEOF
 
 if [ "$PUSH" -eq 1 ]; then
   say "7. github release"
-  ARTIFACTS="$(cfg_get artifacts)"
-  # shellcheck disable=SC2086
-  gh release create "$TAG" $ARTIFACTS \
+  gh release create "$TAG" "${ARTIFACTS[@]}" \
       --verify-tag \
       --title "$(cfg_get title_prefix) $VERSION" \
-      --notes-file "$NOTES" || die "gh release create failed (tag is pushed; create the release by hand)"
+      --notes-file "$NOTES_ARG" || die "gh release create failed (tag is pushed; create the release by hand)"
 else
   say "7. github release  (skipped: --no-push)"
 fi
-rm -f "$NOTES"
-
-# ---------------------------------------------------------------- 8. 回读验证
 say "8. read back"
 if [ "$PUSH" -eq 1 ]; then
-  git fetch -q --tags origin 2>/dev/null || true
-  [ "$(git cat-file -t "$TAG" 2>/dev/null)" = "tag" ] && echo "   tag $TAG is annotated" || die "tag $TAG is not annotated!"
-  if gh release view "$TAG" >/dev/null 2>&1; then
-    echo "   release $TAG exists"
-    gh release view "$TAG" --json tagName,isDraft,url -q '"   " + .tagName + "  " + .url' 2>/dev/null || true
-  else
-    die "release $TAG not found after create"
-  fi
+  "$PY" tools/verify_release.py "$VERSION" --published || die "published release verification failed"
+  printf '\nreleased %s\n' "$TAG"
 else
-  echo "   local only: $(git describe --tags --exact-match 2>/dev/null || echo "tag $TAG")"
+  "$PY" tools/verify_release.py "$VERSION"
+  printf '\nlocal only: %s\n' "$TAG"
 fi
-
-printf '\nreleased %s\n' "$TAG"

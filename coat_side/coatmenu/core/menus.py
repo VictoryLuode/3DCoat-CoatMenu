@@ -14,21 +14,19 @@ from __future__ import annotations
 import os
 from copy import deepcopy
 
-from coatmenu.core import paths
+from coatmenu.core import paths, storage
 from coatmenu.core.config import (
     MenuConfig,
     quarantine_unreadable,
-    config_readable,
-    starter_config,
     unreadable_copies,
 )
 from coatmenu.core.hotkeys import read_bindings
 from coatmenu.core.menus_registry import (
-    MAIN_MENU_ID,
     legacy_hotkey_ids,
     menu_entries,
     stale_menu_ids,
     sync,
+    write_menu_xml,
 )
 from coatmenu.core.log import log
 
@@ -81,6 +79,25 @@ def _migrate_config_name() -> None:
         log("migrated lists.json -> menus.json")
     except OSError as exc:
         log(f"could not rename {old} -> {new}: {exc}")
+        raise
+
+
+def _read_existing(path: str) -> tuple[MenuConfig, str]:
+    try:
+        return MenuConfig.read_saved(path)
+    except (ValueError, RecursionError) as exc:
+        moved = quarantine_unreadable(path)
+        raise ValueError(f"Unreadable menus.json ({exc}). Preserved at {moved or path}") from exc
+
+
+def open_draft() -> tuple[MenuConfig, str | None]:
+    """Read the editor snapshot separately from the popup cache, even on equal timestamps."""
+    path = paths.config_path()
+    if not os.path.isfile(path):
+        initial = ensure_config()
+        if not os.path.isfile(path):
+            return deepcopy(initial), None
+    return _read_existing(path)
 
 
 def ensure_config() -> MenuConfig:
@@ -89,34 +106,61 @@ def ensure_config() -> MenuConfig:
     Called at startup and after the editor saves.
     """
     global _config, _synced
-    _synced = None
+    _synced = _config = None
     path = paths.config_path()
     if not os.path.exists(path) and unreadable_copies(path):
         raise ValueError("Restore the quarantined menus.json before restarting CoatMenu")
     _migrate_config_name()
-    if not config_readable(path):
-        moved = quarantine_unreadable(path)
-        raise ValueError(f"Unreadable menus.json preserved at {moved or path}")
     existed = os.path.exists(path)
-    _config = MenuConfig.load(path)
-    if not _config.menus:
-        _config = starter_config()
-    if not existed:
-        save_config(_config, register=False)
+    if existed:
+        _config, revision = _read_existing(path)
     else:
+        _config = MenuConfig.load(path)
+    if _config.dropped_entries:
+        log("Truncated menu config. Preserving launchers and opening read-only.")
+        return _config
+    if not existed and not _config.menus:
+        write_menu_xml(_config, paths.extension_root(), paths.entry_scripts_dir(), paths.menu_xml_path())
+        log("Native menu definitions unavailable. Default menus deferred.")
+        return _config
+    if not existed:
+        save_config(_config, register=False, expected=None)
+    else:
+        storage.check_revision(path, revision)
         sync_config(_config, register=False)
-        _synced = _stamp()
+        stamp = _stamp()
+        storage.check_revision(path, revision)
+        _synced = stamp
     return _config
 
 
-def save_config(config: MenuConfig, register: bool = True) -> dict:
-    """Persist the config, regenerate launchers + XML, refresh 3DCoat's menu."""
+def save_config(config: MenuConfig, register: bool = True, *, expected=storage.ANY_REVISION) -> dict:
+    """After a successful write a launch/registration failure is retryable."""
     global _config, _synced
-    config.save(paths.config_path())
+    saved = config.save(paths.config_path(), expected=expected, backup=True)
     _synced = None
     _config = deepcopy(config)
+    try:
+        return {**retry_sync(register), "revision": saved}
+    except Exception as exc:
+        log("Saved menu data but registration needs a retry", exc=True)
+        return {"menus": len(config.menus), "sync_error": str(exc) or type(exc).__name__,
+                "revision": saved}
+
+
+def retry_sync(register: bool = True) -> dict:
+    """Sync exactly what is saved. Never rewrite menus or save the editor draft."""
+    global _config, _synced
+    path = paths.config_path()
+    if not os.path.isfile(path):
+        raise ValueError("No saved menu configuration")
+    _synced = None
+    _config, revision = _read_existing(path)
     info = sync_config(_config, register=register)
-    _synced = _stamp()
+    if not info.get("sync_error"):
+        stamp = _stamp()
+        storage.check_revision(path, revision)
+        _synced = stamp
     return info
 
 
@@ -133,6 +177,10 @@ def sync_config(config: MenuConfig, register: bool = True) -> dict:
         # restart to be rid of a menu he just deleted.
         info["unregistered"] = drop_menu_items(info.get("extra_ids_removed", []))
         info["registered"] = register_menu_items(config)
+        failures = [mid for mid, status in registration.items() if status == "failed"]
+        if failures:
+            info["sync_error"] = "Registration failed: " + ", ".join(failures)
+        info["unconfirmed"] = [mid for mid, status in registration.items() if status == "unconfirmed"]
     log(
         f"sync: {info['menus']} menu(s), wrote {len(info['scripts_written'])} launcher(s), "
         f"removed {len(info['scripts_removed'])}, "
@@ -159,12 +207,17 @@ def _ids_3dcoat_knows() -> list[str]:
         return []
 
 
-def _is_menu_item_inserted(coat, menu_id: str) -> bool:
-    """Whether 3DCoat currently lists this menu item (never raises)."""
+registration: dict[str, str] = {}
+_unconfirmed: set[tuple] = set()
+
+
+def _is_menu_item_inserted(coat, menu_id: str) -> bool | None:
     try:
-        return bool(coat.ui.checkIfMenuItemInserted(menu_id))
-    except Exception:
-        return False
+        response = coat.ui.checkIfMenuItemInserted(menu_id)
+        return None if response is None else bool(response)
+    except Exception as exc:
+        log(f"Could not query {menu_id}: {exc}")
+        return None
 
 
 def drop_menu_items(menu_ids: list[str]) -> int:
@@ -183,7 +236,9 @@ def drop_menu_items(menu_ids: list[str]) -> int:
     dropped = 0
     for menu_id in menu_ids:
         try:
-            coat.ui.removeCommandFromMenu(menu_id)
+            if coat.ui.removeCommandFromMenu(menu_id) is False:
+                raise RuntimeError("host returned False")
+            _unconfirmed.discard((id(coat.ui), menu_id))
             dropped += 1
             log(f"removed menu item {menu_id}")
         except Exception as exc:
@@ -198,8 +253,11 @@ def register_menu_items(config: MenuConfig) -> int:
     work here: it is how these entries get into the Scripts menu. Keys are not
     touched - binding one is 3D-Coat's own job (hover the entry, press END).
 
-    Returns how many items were newly inserted. Never raises.
+    Returns how many new insertions were confirmed.
     """
+    registration.clear()
+    if config.dropped_entries or (not config.menus and not os.path.exists(paths.config_path())):
+        return 0
     try:
         import coat  # type: ignore
     except Exception:
@@ -223,11 +281,13 @@ def register_menu_items(config: MenuConfig) -> int:
         config, paths.extension_root(), paths.entry_scripts_dir(), include="fixed")]
     drop_menu_items([menu_id for menu_id in fixed_ids
                      if _is_menu_item_inserted(coat, menu_id)])
+    from coatmenu.ui import strings
+    strings.refresh()
     for menu_id, label, _script in menu_entries(
         config, paths.extension_root(), paths.entry_scripts_dir(), include="fixed"
     ):
         try:
-            coat.ui.addTranslation(menu_id, label)
+            coat.ui.addTranslation(menu_id, strings.tr(label))
         except Exception as exc:
             log(f"translation for {menu_id} failed: {exc}")
 
@@ -235,16 +295,38 @@ def register_menu_items(config: MenuConfig) -> int:
         config, paths.extension_root(), paths.entry_scripts_dir(), include="menus"
     ):
         try:
-            coat.ui.addTranslation(menu_id, label)
-            if coat.ui.checkIfMenuItemInserted(menu_id):
-                continue
-            coat.ui.insertInMenu(MENU_NAME, menu_id, script)
-            inserted += 1
+            if coat.ui.addTranslation(menu_id, label) is False:
+                log(f"translation for {menu_id} rejected")
         except Exception as exc:
+            log(f"translation for {menu_id} failed: {exc}")
+        key = (id(coat.ui), menu_id)
+        present = _is_menu_item_inserted(coat, menu_id)
+        if present:
+            _unconfirmed.discard(key)
+            registration[menu_id] = "present"
+            continue
+        if present is None and key in _unconfirmed:
+            registration[menu_id] = "unconfirmed"
+            continue
+        try:
+            result = coat.ui.insertInMenu(MENU_NAME, menu_id, script)
+            if result is False:
+                raise RuntimeError("host returned False")
+            confirmed = _is_menu_item_inserted(coat, menu_id)
+            if confirmed is True or (result is True and confirmed is None):
+                registration[menu_id] = "inserted"
+                inserted += 1
+            else:
+                registration[menu_id] = "unconfirmed"
+                log(f"menu item {menu_id}: insertion unconfirmed")
+            if confirmed is None:
+                _unconfirmed.add(key)
+        except Exception as exc:
+            registration[menu_id] = "failed"
             log(f"menu item {menu_id} failed: {exc}")
     # CoatMenu deliberately does not touch hotkeys: binding is done in 3DCoat -
     # hover the entry and press END. Attaching a key from here was measured to be
     # impossible on this build (entries added at runtime never reach the hotkey
     # system) and actively harmful (3DCoat rewrites them with an empty <Code>).
-    log(f"menu items: inserted={inserted}")
+    log(f"menu items: inserted={inserted}, results={registration}")
     return inserted

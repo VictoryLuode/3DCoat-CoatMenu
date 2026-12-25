@@ -24,6 +24,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from fake_coat import install_fake_coat  # noqa: E402
 
 DOCS = tempfile.mkdtemp(prefix="coatmenu-popup-")
+os.environ["COATMENU_DATA_DIR"] = os.path.join(DOCS, "data")
 FAKE = install_fake_coat(DOCS, COAT_SIDE)
 
 from PySide6.QtCore import QPoint, QPointF, Qt  # noqa: E402
@@ -400,7 +401,7 @@ check(FAKE.commands_run() == ["$PIE_A"],
 
 print("== a multi-command row fires its commands in order ==")
 from coatmenu.core.menu_model import (  # noqa: E402
-    COMMAND, EXPAND_AUTO, EXPAND_INLINE, EXPAND_PANEL, POSITION_LEFT, POSITION_MODES, POSITION_TOP,
+    COMMAND, EXPAND_AUTO, EXPAND_INLINE, EXPAND_PANEL, POSITION_LEFT, POSITION_TOP,
     SUBMENU, MenuItem, sequence,
 )
 

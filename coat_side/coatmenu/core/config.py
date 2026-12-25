@@ -39,7 +39,9 @@ import time
 import unicodedata
 import zlib
 from dataclasses import dataclass, field
+from pathlib import Path
 
+from coatmenu.core import storage
 from coatmenu.core.menu_model import (
     EXPAND_AUTO,
     EXPAND_MODES,
@@ -88,7 +90,10 @@ class Menu:
     name: str
     items: list[MenuItem] = field(default_factory=list)
     mode: str = "list"
-    preset: str = ""  # marker ("prims/2") for lists we ship and may refresh
+    preset: str = ""
+    launcher: str = ""  # reserved suffix for a collision, assigned by menus_registry
+    rooms: dict[str, str] = field(default_factory=dict)
+    extra: dict = field(default_factory=dict, repr=False)
 
     @property
     def slug(self) -> str:
@@ -110,6 +115,9 @@ def item_from_json(raw) -> MenuItem | None:
     """Build a :class:`MenuItem` from one JSON entry (never raises)."""
     item = _item_body_from_json(raw)
     if item is not None and isinstance(raw, dict):
+        item.extra = {k: v for k, v in raw.items() if k not in (
+            "id", "label", "script", "cmds", "name", "items", "separator",
+            "header", "expand", "position", "where")}
         mode = str(raw.get("expand") or "").strip().lower()
         if mode in EXPAND_MODES:
             item.expand = mode
@@ -175,8 +183,8 @@ def item_to_json(item: MenuItem):
     body = _item_body(item)
     # Only mention how it unfolds / where it sits when that is not the default -
     # the config stays as short as it was.
-    if isinstance(body, dict) and (item.expand != EXPAND_AUTO or item.position != POSITION_AUTO):
-        body = dict(body)
+    if item.extra or item.expand != EXPAND_AUTO or item.position != POSITION_AUTO:
+        body = {**item.extra, **(body if isinstance(body, dict) else {"id": body})}
         if item.expand != EXPAND_AUTO:
             body["expand"] = item.expand
         if item.position != POSITION_AUTO:
@@ -209,10 +217,67 @@ def preset_family(marker: str) -> str:
     return str(marker or "").split("/")[0].strip().lower()
 
 
+def _unique_keys(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"Duplicate field {key!r}. Resolve the two values before loading.")
+        obj[key] = value
+    return obj
+
+
+def _invalid_number(token):
+    raise ValueError(f"Invalid JSON number {token}")
+
+
+def decode_document(raw: bytes):
+    return json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique_keys,
+                      parse_constant=_invalid_number)
+
+
+def raw_menu_list(data) -> list:
+    """Accept legacy bare arrays and the pre-rename 'lists' key, never invent data."""
+    if isinstance(data, dict):
+        if "menus" in data and "lists" in data:
+            raise ValueError("Ambiguous document containing both menus and lists")
+        data = data.get("menus", data.get("lists"))
+    if not isinstance(data, list):
+        raise ValueError("Expected an array of menus")
+    return data
+
+
+def _check_shape(rows, where: str) -> None:
+    if not isinstance(rows, list):
+        raise ValueError(f"{where}: expected a list of rows")
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict):
+            continue
+        at = f"{where}/{index + 1}"
+        forms = [key for key in ("name", "header", "id", "script", "cmds") if key in row]
+        if len(forms) + bool(row.get("separator")) > 1 or ("items" in row and "name" not in row):
+            raise ValueError(f"{at}: ambiguous row type")
+        for key in ("label", "name", "header", "id", "script", "position", "where", "expand"):
+            if key in row and not isinstance(row[key], str):
+                raise ValueError(f"{at}: expected text for {key}")
+        if "name" in row:
+            _check_shape(row.get("items", []), f"{where}/{index + 1}")
+        if "cmds" in row and (not isinstance(row["cmds"], list) or
+                              not all(isinstance(c, str) and c.strip() for c in row["cmds"])):
+            raise ValueError(f"{where}/{index + 1}: expected a list of commands")
+
+
+def _validate_rows(rows, where: str) -> None:
+    if len(rows) > MAX_ITEMS_PER_LIST:
+        raise ValueError(f"{where}: {len(rows)} rows, maximum {MAX_ITEMS_PER_LIST} per level")
+    for i, item in enumerate(rows):
+        if item.children:
+            _validate_rows(item.children, f"{where}/{item.label or i + 1}")
+
+
 def _clean_items(items: list[MenuItem], depth: int = 0) -> list[MenuItem]:
     out: list[MenuItem] = []
     for item in items:
-        if depth < 4 and item.children:
+        if item.children:
             item.children = _clean_items(item.children, depth + 1)
         out.append(item)
         if len(out) >= MAX_ITEMS_PER_LIST:
@@ -220,15 +285,19 @@ def _clean_items(items: list[MenuItem], depth: int = 0) -> list[MenuItem]:
     return out
 
 
-def _items_were_dropped(raw_items, items: list[MenuItem]) -> bool:
-    """Detect rows omitted by parsing or the per-level cap, including submenus."""
+def _rows_issue(raw_items, items: list[MenuItem], where: str) -> str:
+    """Explain why an incomplete document must stay read-only."""
+    if len(raw_items) > MAX_ITEMS_PER_LIST:
+        return f"{where}: {len(raw_items)} rows, maximum {MAX_ITEMS_PER_LIST} per level"
     if len(raw_items) != len(items):
-        return True
-    return any(
-        _items_were_dropped(raw.get("items") or [], item.children)
-        for raw, item in zip(raw_items, items)
-        if isinstance(raw, dict) and "name" in raw
-    )
+        invalid = next((i for i, raw in enumerate(raw_items, 1) if item_from_json(raw) is None), 1)
+        return f"{where}/{invalid}: unsupported or empty row"
+    for index, (raw, item) in enumerate(zip(raw_items, items), 1):
+        if isinstance(raw, dict) and "name" in raw:
+            issue = _rows_issue(raw.get("items", []), item.children, f"{where}/{index} {item.label}")
+            if issue:
+                return issue
+    return ""
 
 
 # ---------------------------------------------------------------------------
@@ -248,6 +317,9 @@ class MenuConfig:
     removed_presets: list[str] = field(default_factory=list)
     dropped_entries: bool = field(default=False, repr=False, compare=False)
 
+    extra: dict = field(default_factory=dict, repr=False)
+    load_issue: str = field(default="", repr=False, compare=False)
+
     def remember_removed(self, family: str) -> None:
         """Note that a shipped preset was deleted, so it is not added back."""
         family = preset_family(family)
@@ -262,23 +334,41 @@ class MenuConfig:
 
     # -- lookup ----------------------------------------------------------
 
-    def find(self, key: str) -> Menu | None:
-        """Find a menu by slug, hotkey id, or name (case-insensitive)."""
-        if not key:
-            return None
-        wanted = str(key).strip().lower()
-        for lst in self.menus:
-            if wanted in (lst.slug.lower(), lst.hotkey_id.lower(), lst.name.lower()):
-                return lst
-        return None
+    def find(self, key: str | Menu) -> Menu | None:
+        """Editor operations use object identity or exact names before aliases."""
+        if isinstance(key, Menu):
+            return next((m for m in self.menus if m is key), None)
+        from coatmenu.core.menus_registry import find_menu
+        return find_menu(self, key, prefer_name=True)
+
+    def by_name(self, name: str) -> Menu | None:
+        return next((m for m in self.menus if m.name.casefold() == name.casefold()), None)
+
+    def validate(self) -> None:
+        if self.dropped_entries:
+            raise ValueError("Loading truncated or discarded menus or rows. " +
+                             (self.load_issue or "Recover the original file."))
+        if len(self.menus) > MAX_LISTS:
+            raise ValueError(f"Maximum {MAX_LISTS} menus. Export or split the selection first.")
+        seen = set()
+        for menu in self.menus:
+            if not menu.name.strip() or menu.name.casefold() in seen:
+                raise ValueError(f"Missing or duplicate menu name: {menu.name!r}")
+            seen.add(menu.name.casefold())
+            _validate_rows(menu.items, menu.name)
+        # Every edit must survive a save/reopen before it can replace a file.
+        data = self.to_json()
+        restored = self.from_json(data)
+        if restored.dropped_entries or restored.to_json() != data:
+            raise ValueError("This menu cannot be saved without losing data.")
 
     def unique_name(self, base: str) -> str:
         """A menu name not yet used (appends 2, 3, ...)."""
-        existing = {lst.name.lower() for lst in self.menus}
-        if base.lower() not in existing:
+        existing = {lst.name.casefold() for lst in self.menus}
+        if base.casefold() not in existing:
             return base
         index = 2
-        while f"{base} {index}".lower() in existing:
+        while f"{base} {index}".casefold() in existing:
             index += 1
         return f"{base} {index}"
 
@@ -287,51 +377,77 @@ class MenuConfig:
     @classmethod
     def from_json(cls, data) -> "MenuConfig":
         menus: list[Menu] = []
-        dropped_entries = False
+        raw_menus = raw_menu_list(data)
+        issue = (f"{len(raw_menus)} menus, maximum {MAX_LISTS}" if len(raw_menus) > MAX_LISTS else "")
+        seen = set()
+        extra = {}
         if isinstance(data, dict):
-            # "menus" is the current key; "lists" is what the file used before the
-            # terminology pass and is still read so an existing file keeps working.
-            raw_menus = data.get("menus") or data.get("lists") or []
-        elif isinstance(data, list):  # tolerate a bare list of menus
-            raw_menus = data
-        else:
-            raw_menus = []
-        for raw in raw_menus:
+            extra = {k: v for k, v in data.items() if k not in ("version", "menus", "lists", "removed")}
+            if not isinstance(data.get("removed", []), list) or not all(
+                    isinstance(entry, str) for entry in data.get("removed", [])):
+                raise ValueError("Expected an array of removed menu families")
+        for number, raw in enumerate(raw_menus, 1):
             if not isinstance(raw, dict):
+                issue = issue or f"Menu {number}: expected a menu object"
                 continue
-            name = str(raw.get("name") or "").strip()
+            for key in ("name", "mode", "preset", "launcher"):
+                if key in raw and not isinstance(raw[key], str):
+                    raise ValueError(f"Menu {number}: expected text for {key}")
+            name = raw.get("name", "").strip()
             if not name:
+                issue = issue or f"Menu {number}: missing name"
                 continue
-            raw_items = raw.get("items") or []
+            if name.casefold() in seen:
+                issue = issue or f"Menu {number}: duplicate name {name!r}"
+            seen.add(name.casefold())
+            raw_items = raw.get("items", [])
+            _check_shape(raw_items, name)
+            routes = raw.get("rooms", {})
+            if not isinstance(routes, dict) or not all(
+                    isinstance(k, str) and isinstance(v, str) for k, v in routes.items()):
+                raise ValueError(f"{name}: invalid room assignments")
             items = _clean_items([i for i in (item_from_json(r) for r in raw_items) if i])
-            dropped_entries |= _items_were_dropped(raw_items, items)
+            issue = issue or _rows_issue(raw_items, items, name)
             menus.append(Menu(name=name, items=items, mode=str(raw.get("mode") or "list"),
-                              preset=str(raw.get("preset") or "")))
+                              preset=str(raw.get("preset") or ""),
+                              launcher=str(raw.get("launcher") or ""), rooms=dict(routes),
+                              extra={k: v for k, v in raw.items() if k not in (
+                                  "name", "items", "mode", "preset", "rooms", "launcher")}))
             if len(menus) >= MAX_LISTS:
                 break
-        dropped_entries |= len(raw_menus) != len(menus)
         removed: list[str] = []
         if isinstance(data, dict):
             for entry in data.get("removed") or []:
                 family = preset_family(entry)
                 if family and family not in removed:
                     removed.append(family)
-        return cls(menus=menus, removed_presets=removed, dropped_entries=dropped_entries)
+        cfg = cls(menus=menus, removed_presets=removed, dropped_entries=bool(issue),
+                  extra=extra, load_issue=issue)
+        from coatmenu.core.menus_registry import menu_ids
+        menu_ids(cfg)  # remember the existing collision order before an editor move
+        return cfg
 
     def to_json(self) -> dict:
+        from coatmenu.core.menus_registry import menu_ids
+        menu_ids(self)
         out: list[dict] = []
         for lst in self.menus:
             data = {
+                **lst.extra,
                 "name": lst.name,
                 "mode": lst.mode,
                 "items": [item_to_json(i) for i in lst.items],
             }
             if lst.preset:
-                # Only shipped presets carry this; it lets the installer refresh
-                # them without ever touching a menu of the same name built by hand.
+                # A family marker protects a renamed user menu from reinstallation.
                 data["preset"] = lst.preset
+            if lst.launcher:
+                data["launcher"] = lst.launcher
+            if lst.rooms:
+                data["rooms"] = dict(lst.rooms)
             out.append(data)
         payload: dict = {
+            **self.extra,
             "version": CONFIG_VERSION,
             "menus": out,
         }
@@ -342,36 +458,46 @@ class MenuConfig:
         return payload
 
     @classmethod
+    def read_saved(cls, path: str) -> tuple["MenuConfig", str]:
+        """The revision and the editor state always refer to the same bytes."""
+        raw = Path(path).read_bytes()
+        return cls.from_json(decode_document(raw)), storage.digest(raw)
+
+    @classmethod
     def load(cls, path: str) -> "MenuConfig":
-        """Read the config; a missing or broken file falls back to the starter."""
+        """Only a genuinely missing file may fall back to first-run defaults."""
         try:
-            with open(path, encoding="utf-8") as fh:
-                return cls.from_json(json.load(fh))
+            return cls.read_saved(path)[0]
         except FileNotFoundError:
-            return starter_config()
-        except Exception:
+            if unreadable_copies(path):
+                raise ValueError("Restore the quarantined menus.json before loading")
             return starter_config()
 
-    def save(self, path: str) -> None:
-        if self.dropped_entries:
-            raise ValueError("Cannot save menus.json: loading truncated or discarded existing menus or rows")
+    def save(self, path: str, *, expected=storage.ANY_REVISION, backup=False) -> str:
+        if expected is storage.ANY_REVISION:
+            expected = storage.revision(path)
+        storage.check_revision(path, expected)
+        self.validate()
         if os.path.isfile(path):
-            try:
-                with open(path, encoding="utf-8") as fh:
-                    existing = json.load(fh)
-            except (OSError, UnicodeError, ValueError) as exc:
-                raise ValueError("Cannot save menus.json: existing file is unreadable") from exc
-            if self.from_json(existing).dropped_entries:
+            if not config_readable(path):
+                raise ValueError("Cannot save menus.json: existing file is unreadable")
+            if self.load(path).dropped_entries:
                 raise ValueError("Cannot save menus.json: existing file has truncated or discarded menus or rows")
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
-            json.dump(self.to_json(), fh, indent=2, ensure_ascii=False)
-        os.replace(tmp, path)
+        elif unreadable_copies(path):
+            raise ValueError("Restore the quarantined menus.json before saving")
+        data = storage.json_bytes(self.to_json())
+        if backup and os.path.isfile(path):
+            with open(path, "rb") as stream:
+                if stream.read() != data:
+                    storage.backup(path)
+        storage.atomic_write(path, data, expected)
+        return storage.digest(data)
 
     # -- editing helpers (used by the editor and the tests) ---------------
 
     def add_menu(self, name: str) -> Menu:
+        if len(self.menus) >= MAX_LISTS:
+            raise ValueError(f"Maximum {MAX_LISTS} menus")
         lst = Menu(name=self.unique_name(name or "New menu"))
         self.menus.append(lst)
         return lst
@@ -380,7 +506,9 @@ class MenuConfig:
         target = self.find(name)
         if target is None or len(self.menus) <= 1:
             return False
-        self.menus.remove(target)
+        self.menus.pop(next(i for i, menu in enumerate(self.menus) if menu is target))
+        for other in self.menus:
+            other.rooms = {room: name for room, name in other.rooms.items() if name.casefold() != target.name.casefold()}
         # A menu we shipped, deleted on purpose: without remembering that, the next
         # install sees a missing list and adds it straight back. The marker is the
         # better key (it survives a rename); a menu of his own copy of a shipped
@@ -402,14 +530,21 @@ class MenuConfig:
         if target is None or not new_name:
             return None
         if new_name != target.name:
-            target.name = self.unique_name(new_name)
+            previous = target.name
+            target.name = new_name if previous.casefold() == new_name.casefold() else self.unique_name(new_name)
+            target.launcher = ""
+            for other in self.menus:
+                other.rooms = {room: target.name if name.casefold() == previous.casefold() else name
+                               for room, name in other.rooms.items()}
         return target
 
     def move_menu(self, name: str, delta: int) -> bool:
         target = self.find(name)
         if target is None:
             return False
-        index = self.menus.index(target)
+        from coatmenu.core.menus_registry import menu_ids
+        menu_ids(self)
+        index = next(i for i, menu in enumerate(self.menus) if menu is target)
         new_index = max(0, min(len(self.menus) - 1, index + delta))
         if new_index == index:
             return False
@@ -438,15 +573,7 @@ def starter_config(documents: str | None = None) -> MenuConfig:
     from coatmenu.core import presets
 
     menus = presets.default_lists()
-    if not any(item.kind == "command" for lst in menus for item in lst.items):
-        menus = [
-            Menu(
-                name="Starter",
-                items=[header_item("3DCoat's own commands were not found - open "
-                                   "Scripts > CoatMenu > Diagnostics (doctor)")],
-            )
-        ]
-    return MenuConfig(menus=menus)
+    return MenuConfig(menus=menus if all(map(presets.available, menus)) else [])
 
 
 # ---------------------------------------------------------------------------
@@ -459,13 +586,12 @@ UNREADABLE_TAG = ".unreadable-"
 
 
 def config_readable(path: str) -> bool:
-    """True when the file is absent or parses as JSON (it does not mean "has menus")."""
+    """Check both JSON syntax and the structure required for loading menus."""
     try:
-        with open(path, encoding="utf-8") as fh:
-            json.load(fh)
+        MenuConfig.read_saved(path)
     except FileNotFoundError:
         return True
-    except Exception:
+    except (ValueError, RecursionError):
         return False
     return True
 
@@ -475,9 +601,8 @@ def quarantine_unreadable(path: str, stamp: str | None = None) -> str:
 
     Writing a starter over his file would be data loss on a file that is usually
     repairable by hand, so the panel does not take that route: the unreadable file
-    is *renamed*, and the next save writes a fresh config at the canonical path.
-    Renaming rather than copying keeps exactly one file in play and leaves the
-    original bytes untouched for him to recover (see AGENTS.md).
+    is *renamed*. Loading and saving stay blocked until a valid menus.json is
+    restored, so the original bytes remain available for recovery.
     """
     if not os.path.isfile(path) or config_readable(path):
         return ""

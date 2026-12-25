@@ -1,8 +1,7 @@
 """
 CoatMenu - logging.
 
-Writes to ``<Documents>/3DCoat/CoatMenu.log`` (shared breadcrumb file, same
-idea as CoatBridge.log) and mirrors to the 3DCoat Python console.
+Writes to the selected profile and mirrors to the 3DCoat Python console.
 
 Never raises: logging must not be able to break the host application.
 """
@@ -22,11 +21,10 @@ def log_path() -> str:
     touching the real log).
     """
     global _LOG_PATH
+    override = os.environ.get("COATMENU_LOG_PATH")
+    if override:
+        return override
     if _LOG_PATH is None:
-        override = os.environ.get("COATMENU_LOG_PATH")
-        if override:
-            _LOG_PATH = override
-            return _LOG_PATH
         try:
             from coatmenu.core import paths
             data_root = paths.data_root()
@@ -45,9 +43,16 @@ def log(message: str, exc: bool = False) -> None:
         pass
     try:
         path = log_path()
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "a", encoding="utf-8") as fh:
-            fh.write(line + "\n")
+        if exc:
+            import traceback
+            line += "\n" + traceback.format_exc(limit=-8).rstrip()
+        try:
+            stream = open(path, "a", encoding="utf-8")
+        except FileNotFoundError:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            stream = open(path, "a", encoding="utf-8")
+        with stream:
+            stream.write(line + "\n")
     except Exception:
         pass
     if exc:

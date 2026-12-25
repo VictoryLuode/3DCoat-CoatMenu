@@ -20,6 +20,9 @@ tools/poster/panels/
 
 # generated at install / editor-save time, never committed
 coat_side/actions/menus/
+coat_side/data/
+coat_side/doctor.txt
+*.unreadable-*
 
 # agent config files stay on this machine - they are never part of a published
 # repository (2026-09-23). The files exist locally, they are just not ours
@@ -27,7 +30,7 @@ coat_side/actions/menus/
 AGENTS.md
 CLAUDE.md
 .cursorrules
-.cursor/
+.cursor*
 .github/copilot-instructions.md
 
 # session handoffs are internal too: they are written for the next agent session

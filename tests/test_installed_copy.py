@@ -40,6 +40,8 @@ os.environ["COATMENU_LOG_PATH"] = LOG
 # Optional packaged-build check in an isolated second profile.
 artifact = os.environ.get("COATMENU_TEST_ARTIFACT")
 profile = Path(DOCS) / ("3DCoat2026" if artifact else "3DCoat")
+from fake_coat import fake_definitions
+fake_definitions(profile)
 if artifact:
     (Path(DOCS) / "3DCoat" / "UserPrefs").mkdir(parents=True)
     for key in ("COATMENU_DATA_ROOT", "COATMENU_EXTENSION_DIR", "COATMENU_DATA_DIR"):
@@ -102,8 +104,6 @@ if EXT not in sys.path:
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-app = QApplication.instance() or QApplication([])
-
 print("== the extension module imports ==")
 module = runpy.run_path(os.path.join(EXT, "CoatMenu.py"))
 check("CoatMenuExtension" in module, "extension class defined in the installed copy")
@@ -121,6 +121,16 @@ check(bool(FAKE.menu_items), "startup inserts menu entries")
 if artifact:
     check(not (Path(DOCS) / "3DCoat" / "UserPrefs" / "Scripts").exists(),
           "no scripts written into the older profile")
+
+print("== Edit menus is the first action, even without a pre-created QApplication ==")
+check(QApplication.instance() is None, "cold start has no Qt application")
+runpy.run_path(os.path.join(EXT, "actions", "CoatMenu_Editor.py"))
+app = QApplication.instance()
+check(isinstance(app, QApplication), "first action bootstrapped Qt")
+from coatmenu.ui.editor import get_editor  # noqa: E402
+check(get_editor().isVisible(), "editor visible before first popup")
+get_editor().close_editor()
+app.processEvents()
 
 print("== clicking 'Show CoatMenu' runs the installed entry script ==")
 try:
@@ -164,8 +174,6 @@ try:
 except Exception as exc:  # noqa: BLE001
     editor_error = exc
 check(editor_error is None, f"editor entry ran without raising ({editor_error})")
-from coatmenu.ui.editor import get_editor  # noqa: E402
-
 check(get_editor().isVisible(), "editor panel is visible")
 get_editor().close_editor()
 
@@ -195,6 +203,18 @@ app.processEvents()
 after = count_in_log("menu item: show")
 check(after == before + 2, f"two consecutive clicks both ran ({before} -> {after})")
 popup.hide_menu()
+
+print("== persisted hotkeys and every menu launcher in a new process ==")
+keys = profile / "UserPrefs/Preferences/Options_Hotkeys.xml"
+keys.parent.mkdir(parents=True, exist_ok=True)
+(profile / ".coatmenu-test-profile").touch()
+keys.write_text("".join(
+    f"<OneHotKey><ID>{mid}</ID><Code>{key}</Code></OneHotKey>"
+    for (mid, _menu), key in zip(menus_registry.menu_ids(_installed), "QAZ")
+), encoding="utf-8")
+restart = subprocess.run([sys.executable, str(Path(HERE) / "check_relaunch.py"), str(profile)],
+                         text=True, capture_output=True, timeout=45, check=False)
+check(restart.returncode == 0, f"new process reuses all three bindings {restart.stderr[-600:]}")
 
 print("== repeated triggers reuse only applied menus ==")
 from unittest.mock import patch

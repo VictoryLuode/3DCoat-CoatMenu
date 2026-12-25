@@ -242,6 +242,8 @@ check(by_name["BendVolume"].label == "Array/Bend Volume",
 check(by_name["SCULP_SCLAY"].hint == "Clay/Draw", "and so does the section")
 check(by_name["SomePersonalTool"].hint == "Other",
       "a preset 3DCoat's panels do not list still gets a row")
+check(by_name["SomePersonalTool"].source == "unresolved" and not by_name["SomePersonalTool"].cmd_string,
+      "a filename alone cannot become a guessed native tool id")
 
 from coatmenu.core import presets  # noqa: E402
 
@@ -259,17 +261,13 @@ finally:
 check(len(empty.items) == 1 and empty.items[0].kind == "header",
       f"with nothing to show it says so ({empty.items[0].label})")
 
-# ...but with no id table at all there is nothing to check against, so the rows
-# stay: dropping everything would be a guess, and a wrong one on a build whose
-# English.xml merely moved.
+# Without definitions, no unverified commands are emitted.
 catalog.known_command_ids = lambda: set()
 try:
     unverifiable = presets.shade_list()
 finally:
     catalog.known_command_ids = real_ids
-check(len(unverifiable.items) == len(presets.SHADE_MENU_ROWS),
-      f"without an id table the rows are kept, not dropped "
-      f"({len(unverifiable.items)} groups)")
+check(not presets.available(unverifiable), "missing definitions do not create executable rows")
 
 print()
 if failures:

@@ -23,10 +23,12 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, COAT_SIDE)
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from fake_coat import install_fake_coat  # noqa: E402
+from fake_coat import fake_definitions, install_fake_coat  # noqa: E402
 
 DOCS = tempfile.mkdtemp(prefix="coatmenu-ext-")
 os.environ["COATMENU_DATA_DIR"] = tempfile.mkdtemp(prefix="coatmenu-ext-data-")
+os.environ["COATMENU_EXTENSION_DIR"] = os.path.join(DOCS, "installed")
+fake_definitions(os.path.join(DOCS, "3DCoat"))
 FAKE = install_fake_coat(DOCS, COAT_SIDE)
 
 # --- fake cPy.cCore --------------------------------------------------------

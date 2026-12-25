@@ -20,8 +20,7 @@ from __future__ import annotations
 import os
 from functools import lru_cache
 
-from coatmenu.core import paths
-
+from coatmenu.core import paths, rooms
 from coatmenu.core.log import log
 
 _NAMED_VK = {
@@ -57,29 +56,39 @@ def code_to_vk(code: str) -> int:
         return 0
     raw = code.strip()
     upper = raw.upper()
+    if not upper.isascii():
+        return 0
     if upper.startswith("KEY_"):
         tail = upper[4:]
-        if tail == "00":
-            return 0  # 3DCoat's "unbound" placeholder
-        try:
-            return int(tail, 16)
-        except ValueError:
+        if not 1 <= len(tail) <= 2 or any(d not in "0123456789ABCDEF" for d in tail):
             return 0
+        vk = int(tail, 16)
+        return vk if 0 < vk < 255 else 0
     if upper in _NAMED_VK:
         return _NAMED_VK[upper]
-    if len(upper) == 2 and upper.startswith("F") and upper[1].isdigit():
-        return 0x70 + int(upper[1]) - 1
-    if len(upper) == 3 and upper.startswith("F") and upper[1:].isdigit():
-        return 0x70 + int(upper[1:]) - 1
-    if upper.startswith("NUM") and upper[3:].isdigit():
-        return 0x60 + int(upper[3:])
-    if len(raw) == 1:
-        return ord(raw.upper())
+    if upper.startswith("F") and len(upper) in (2, 3) and upper[1:].isdigit():
+        key = int(upper[1:])
+        return 0x70 + key - 1 if 1 <= key <= 24 else 0
+    if upper.startswith("NUM") and len(upper) == 4 and upper[3].isdigit():
+        return 0x60 + int(upper[3])
+    if len(raw) == len(upper) == 1 and upper.isalnum():
+        return ord(upper)
     return 0
 
 
-def _normalise_path(path: str) -> str:
-    return os.path.normcase(os.path.normpath(path.replace("/", os.sep)))
+def binding_id(command: str) -> str:
+    """Match script bindings by their actual path, including escaped XML."""
+    from xml.sax.saxutils import unescape
+    command = unescape(command.strip())
+    if command.lower().startswith(("execute:", "script:")):
+        path = command.split(":", 1)[1].strip().strip('"')
+        return "execute:" + os.path.normcase(os.path.normpath(path.replace("\\", os.sep)))
+    return command
+
+
+def scope(room: str) -> str:
+    token = str(room or "").strip().casefold()
+    return "" if token in ("global", "all", "*") else token
 
 
 def read_bindings(path: str | None = None) -> list[dict]:
@@ -101,7 +110,12 @@ def read_bindings(path: str | None = None) -> list[dict]:
 @lru_cache(maxsize=1)
 def _trigger_rows(stamp: tuple) -> tuple:
     """Parse once per hotkey file revision. Key state is still polled live."""
-    return tuple((row["id"], row["code"]) for row in read_bindings(stamp[0]))
+    return tuple((binding_id(row["id"]), row["code"], scope(row["room"]))
+                 for row in read_bindings(stamp[0]))
+
+
+def clear_cache() -> None:
+    _trigger_rows.cache_clear()
 
 
 def find_trigger_vk(candidates: list[str], path: str | None = None) -> int:
@@ -110,25 +124,23 @@ def find_trigger_vk(candidates: list[str], path: str | None = None) -> int:
     ``candidates``: hotkey ids to match, plus optionally ``execute:<script>``.
     Preference order: bound *and currently held* > bound > nothing.
     """
-    wanted_ids = {c for c in candidates if c and not c.lower().startswith("execute:")}
-    wanted_paths = {
-        _normalise_path(c.split(":", 1)[1])
-        for c in candidates
-        if c and c.lower().startswith("execute:") and len(c.split(":", 1)) > 1
-    }
-
-    bound: list[int] = []
+    wanted = {binding_id(c) for c in candidates if c}
     from coatmenu.core.catalog import hotkeys_path
     stamp = paths.file_stamp(path or hotkeys_path())
-    for cid, code in _trigger_rows(stamp):
-        matched = cid in wanted_ids
-        if not matched and wanted_paths and cid.lower().startswith("execute:"):
-            matched = _normalise_path(cid.split(":", 1)[1]) in wanted_paths
-        if not matched:
+    bound, fallback = [], []
+    active = None
+    for cid, code, room in _trigger_rows(stamp):
+        if cid not in wanted:
             continue
+        if room:
+            if active is None:
+                active = rooms.aliases()
+            if active and room not in active:
+                continue
         vk = code_to_vk(code)
         if vk:
-            bound.append(vk)
+            (bound if room else fallback).append(vk)
+    bound.extend(fallback)
 
     if not bound:
         return 0

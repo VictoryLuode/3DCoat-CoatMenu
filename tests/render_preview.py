@@ -136,10 +136,6 @@ app.processEvents()
 compose(os.path.join(OUT_DIR, "preview-list.png"), [widget])
 
 # 4. the same commands as a radial pie
-from coatmenu.ui.popup import COMMAND, MenuItem  # noqa: E402
-
-import math  # noqa: E402
-
 widget.dismiss()
 app.processEvents()
 pie_rows = [
@@ -201,7 +197,7 @@ widget.dismiss()
 app.processEvents()
 
 # 7. the editor panel
-from coatmenu.ui.editor import EDITOR_SIZE, ROLE_CID, CoatMenuEditor  # noqa: E402
+from coatmenu.ui.editor import EDITOR_SIZE, CoatMenuEditor  # noqa: E402
 
 editor_config = starter_config(DOCS)
 editor_config.add_menu("Paint")

@@ -170,8 +170,8 @@ def file_stamp(path: str) -> tuple:
 
 def scripts_dir(data_root_path: str | None = None) -> str:
     """``<data>/UserPrefs/Scripts`` - the folder 3DCoat loads scripts from."""
-    root = data_root_path or data_root()
-    return os.path.join(_as_data_root(root) or root, "UserPrefs", "Scripts")
+    root = (_as_data_root(data_root_path) or data_root_path) if data_root_path else data_root()
+    return os.path.join(root, "UserPrefs", "Scripts")
 
 
 def menu_xml_path(data_root_path: str | None = None) -> str:

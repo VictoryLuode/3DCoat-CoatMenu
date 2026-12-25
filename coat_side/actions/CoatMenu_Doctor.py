@@ -38,9 +38,9 @@ def _log_raw(message: str) -> None:
         from coatmenu.core import paths
         data_root = paths.data_root()
     except Exception:
-        data_root = os.path.join(os.path.expanduser("~"), "Documents", "3DCoat")
+        data_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(_ROOT))))
     try:
-        path = os.path.join(data_root, "CoatMenu.log")
+        path = os.environ.get("COATMENU_LOG_PATH") or os.path.join(data_root, "CoatMenu.log")
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "a", encoding="utf-8") as fh:
             fh.write(f"[doctor] {message}\n")

@@ -2,6 +2,27 @@
 
 All notable changes to CoatMenu. Versions are the git tags.
 
+## v0.7.2 — 2026-12-25
+
+- Prevented all preview windows from executing commands and scripts. Fixed
+  overlapping pie buttons, nested keyboard navigation, stale hover timers and
+  shortcuts that could immediately select a row.
+- Kept menu launcher IDs stable across colliding names and reordering. Added
+  room-based destinations, optional selection on key release and clearer
+  shortcut diagnostics. Host hotkeys stay read-only.
+- Made layout changes, drag operations and transfers undoable drafts. Added
+  conflict detection for external edits, backup history, read-only recovery,
+  explicit registration retry and verified uninstall backups.
+- Added English and Simplified Chinese controls, catalog filters, favorites,
+  recent actions, controlled batch splitting, script relinking, single-menu
+  exports, import comparisons and independent copies of native starters.
+- Included native tool panel definitions in preset checks. Deferred first-run
+  creation when native data is unavailable. Preserved intentional deletions,
+  unknown fields and neighboring extension files during installation.
+- Isolated installation tests, checked both archive payloads against a shared
+  allowlist and added release target and digest verification. The separate
+  2026 profile layout is simulated. Live 2026 acceptance remains pending.
+
 ## v0.7.1 — 2026-12-20
 
 - Fixed Windows installer discovery for 3D-Coat 2026 profiles and Python under

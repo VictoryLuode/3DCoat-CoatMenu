@@ -11,220 +11,173 @@
 
 ![CoatMenu: a menu popped up at the cursor, and one opened as a radial pie](docs/coatmenu-poster.jpg)
 
-CoatMenu is inspired by [Krita **MenuBelt**](https://github.com/VictoryLuode/Krita-Menubelt),
-the menu plug-in I built for Krita earlier: you build your own menus out of 3D-Coat
-commands, tools and scripts, then reach them from a frameless overlay that appears
-where your cursor is.
+CoatMenu puts a custom list or pie menu at the pointer. It grew out of
+[Krita MenuBelt](https://github.com/VictoryLuode/Krita-Menubelt). Each menu can
+have its own 3D-Coat shortcut. You can also open a different menu in each room
+with the same shortcut.
 
-Press the hotkey once: the menu appears and **stays** after you let the key go.
-Click an entry to run it — in a pie you can also press its digit — or click
-anywhere else / press `Esc` to close.
+**Source and releases.** This guide describes the current source tree.
+Versions in the [changelog](CHANGELOG.md) newer than the latest
+[release](https://github.com/VictoryLuode/3DCoat-CoatMenu/releases) are
+available from source only. The images below show the earlier interface.
 
-A **menu** is the thing you build. `List` and `Pie` are only the two forms it can
-take.
+## Quick start
 
-## Demo
-
-A menu opened as a list, and the same kind of menu as a radial pie — the wheel is
-centred on the cursor, so every slot is the same distance away:
+1. Open **Scripts ▸ CoatMenu ▸ Edit menus**. Choose a menu, then choose **List**
+   or **Pie**. The initial set is **QuickTool**, **Add** and **Shade**.
+2. Find a command on the right. Double-click it or use **Add to …**. The target
+   and remaining capacity are shown above the button. Select a group to add to
+   that group.
+3. Click **Preview**. Clicking an item highlights it in the editor without running
+   anything. Browse nested groups, or drag a pie slot to pin a direction. Drag
+   to the centre to return to **Auto**.
+4. Choose **Save & apply**. Newly registered entries may need a 3D-Coat restart
+   or **Stop** and **Start** under **Windows ▸ Panels ▸ Extensions** to appear.
+5. Hover the menu entry in **Scripts ▸ CoatMenu**, press `End`, then press your
+   shortcut. 3D-Coat owns the binding. CoatMenu reads `Options_Hotkeys.xml`
+   and never writes to it.
 
 ![A CoatMenu list and a CoatMenu pie](docs/demo-list-pie.jpg)
 
-![A CoatMenu list opened at the cursor](docs/demo-quicktool.jpg)
+By default the menu stays open when you release the shortcut. Click an action,
+or use `↑` and `↓` to select one and `Enter` to activate it. `→` opens a group.
+`Esc` or `←` returns to the parent. At the root, `Esc` closes the menu. A click
+outside also closes it. Digits `1` through `9` select an actionable list row
+or the indicated button of a pie slot. A digit used to open a menu needs a new
+press to select an item.
 
-The editor — every menu is a row on the left, the command catalog on the right:
+**Options ▸ Select on hotkey release** is optional. Hold the shortcut, move
+the pointer onto an action, then release to run it. Releasing without moving
+far enough or over empty space cancels. The editor's previews never run
+commands, scripts or sequences.
 
-![The CoatMenu editor](docs/demo-editor.jpg)
+## Install on Windows
 
-## Highlights
+The extension runs inside 3D-Coat with Python and PySide6. The development
+checks use 3D-Coat 2025's bundled Python 3.11 and native definitions, a
+simulated host and offscreen Qt. The standalone installer supports Python 3.8+
+and uses the standard library.
 
-* **At the cursor** — a frameless, always-on-top overlay that never takes focus from
-  3D-Coat.
-* **Blender-style interaction** — the menu **stays** after you release the key: `↑`/`↓`
-  + `Enter` drive it, `1..9` fire the N-th entry, `Esc` steps back one level.
-* **Keys are 3D-Coat's business** — each menu is its own entry in `Scripts ▸ CoatMenu`;
-  hover it and press `END`. CoatMenu only *reads* the hotkey file.
-* **Rows *or* a pie, per menu** — a list hangs from the cursor, a pie is centred on it,
-  its buttons round and evenly spaced, slots from straight up, clockwise.
-* **`Expand` and `Position` per row** — a group's children stack in the slot or open a
-  panel (Auto / Inline / Panel); a pie row can be pinned to a compass point.
-* **Multi-step rows** — one row can fire several 3D-Coat commands in order, which is how
-  primitives work; the bundled `Add` menu is built from that.
-* **Nested submenus** — unfold on hover, with a grace timer (a short dwell in a pie);
-  `Promote` turns one into a menu of its own.
-* **Three lists on a first run** — `QuickTool`, `Add` and `Shade` (a pie), and nothing
-  else: `+ New ▸ Built-in lists` is how one comes back after you delete it.
-* **Editor** — rows from 3D-Coat's own commands (**900+**), your `CustomTools` and your
-  scripts; drag to reorder, `Add all`, undo/redo, import/export.
-* **Nothing ships that does nothing** — every id is checked against the 3D-Coat you are
-  running, so a command your build does not have is left out.
-* **Independent** — no other extension is required and none of its code ships here:
-  `cExtensions` shares one interpreter, so everything keeps its own namespace.
-* **Your menus are yours** — an update only adds a menu that is **missing**; nothing in
-  your file is renamed, reordered or dropped.
-* **Never touches your hotkeys file** — `Options_Hotkeys.xml` is opened read-only; it is
-  easy to corrupt and 3D-Coat itself has done it before.
-* **Diagnostics built in** — the editor shows each menu's key and flags two sharing one;
-  `CoatMenu_Doctor` writes a report to `data/doctor.txt`.
+**2026 compatibility.** Tests cover separate profile layouts, Python discovery
+under ProgramData, both package formats and startup against a simulated API.
+A real 3D-Coat 2026 session still needs verification. When reporting a problem,
+include the exact build, installation method, the first action you tried and a
+redacted diagnostic report.
 
-## Install
+### Native package
 
-**Compatibility:** Windows installer support for separate 2026 profiles has been tested in isolation. Live 2026 verification is pending.
+1. Download `CoatMenu-<version>.3dcpack`. Choose **Addons ▸ Install Extension**
+   (or **File ▸ Install extension** in older builds) and select the file.
+2. Under **Windows ▸ Panels ▸ Extensions**, select CoatMenu, press **Start**
+   and enable **Auto-Launch** if desired.
+3. Restart 3D-Coat once to load the Scripts entries.
 
-**Requirements:** 3D-Coat 2025 (it ships its own Python 3.11 + PySide6 — nothing to
-install). The installer itself only needs Python 3.8+, and it runs on 3D-Coat's own
-interpreter when that can be found.
+The package adds the extension files. The first startup creates the launchers
+and menu XML. Use the ZIP installer for managed upgrades, backup restoration
+and removal.
 
-### Option 1 — the package file (two clicks, nothing to run)
+### ZIP or source checkout
 
-1. Download `CoatMenu-<version>.3dcpack` from Releases.
-2. In 3D-Coat: **Addons ▸ Install Extension** (older builds: **File ▸ Install
-   extension**) and pick that file. 3D-Coat unpacks it into
-   `Documents\3DCoat\UserPrefs\Scripts\cExtensions\CoatMenu\` and adds its own
-   debug scaffolding (`.env`, `.vscode/`) the way it does for every extension.
-3. **Windows ▸ Panels ▸ Extensions** → find `CoatMenu` → **Start**, or tick
-   **Auto-Launch** to have it load with 3D-Coat from then on. A package can only add
-   or replace *files*, so it cannot write that load line itself — the checkbox is
-   3D-Coat's own switch for it.
-4. Restart 3D-Coat once (the `Scripts ▸ CoatMenu` entries come from a menu file the
-   extension writes on its first load).
-5. Open **Scripts ▸ CoatMenu ▸ Show CoatMenu**.
+Extract `CoatMenu-v<version>.zip`, or use the repository root. Close 3D-Coat
+after saving your work. Run `install\install.cmd` and restart 3D-Coat. The
+installer checks that the selected interpreter runs before using it. You can
+also run `python install/install.py` from the project folder.
 
-This is the route with no archive to unzip, no Python and no `.cmd` for SmartScreen
-to hold up. It is also the route that leaves everything else to you: no pruning of
-what a previous version left behind, and no backup of your lists before an update.
-Updating a copy that Option 2 installed? Use Option 2 for that update.
-
-### Option 2 — the release zip and `install.cmd`
-
-1. Download `CoatMenu-v<version>.zip` from Releases and unzip it anywhere.
-2. Double-click `install\install.cmd`. It probes Python under 3DCoat folders in
-   `ProgramData` and Documents, then tries the Windows `py` launcher and PATH.
-   If detection fails, run `install\install.py` with an available Python 3.8+.
-3. Restart 3D-Coat — or open **Windows ▸ Panels ▸ Extensions** and hit **Start** to
-   avoid a restart.
-4. Open **Scripts ▸ CoatMenu ▸ Show CoatMenu**.
-
-### Separate 2025 and 2026 profiles
-
-Start the intended build once. If several profiles exist, the installer lists
-them and stops before writing. Pass the exact folder containing `UserPrefs`,
-including any custom location set in `doc_folder.txt`. For example, in PowerShell
-from the extracted CoatMenu folder, if your profile is named `3DCoat2026`:
+Launch the intended 3D-Coat build once to create its profile. A **profile** is
+the folder containing `UserPrefs`. If multiple profiles are found, automatic
+installation stops. Pass the exact profile, including a custom location
+selected with `doc_folder.txt`. For a profile named `3DCoat2026`, use PowerShell
+from the extracted folder.
 
 ```powershell
 .\install\install.cmd --documents "$HOME\Documents\3DCoat2026"
 ```
 
-Use the same path with `--uninstall`. Each profile keeps its own menu backup.
-If the extension still fails, note the exact build and installation method.
-Check `python_error.txt` and `CoatMenu.log` in that profile, or run
-**Scripts > CoatMenu > CoatMenu_Doctor** if available. Remove personal paths
-before sharing log excerpts.
+Use the same `--documents` argument when updating or uninstalling. The
+installed extension resolves its own profile before using the host's path
+hints. Each profile has independent menus, settings, logs and backups.
 
-### Binding a key
+## Edit and reuse menus
 
-**Hover over the menu entry in `Scripts ▸ CoatMenu` and press `END`**, then press
-the combination you want. That is 3D-Coat's own way of assigning a hotkey (its
-hint text reads *"'END' - Define Hotkey"*) and it writes the binding itself. A menu
-you just added only reaches that list once 3D-Coat rebuilds it (restart, or
-Stop/Start the extension) - an entry can be bound once it is listed there.
-CoatMenu only ever *reads* `Options_Hotkeys.xml`, to know which key opened a menu.
+![The CoatMenu editor](docs/demo-editor.jpg)
 
-### Where 3D-Coat lives does not matter
-
-Nothing here hard-codes a path:
-
-| What | How it is found |
+| Task | How |
 |---|---|
-| 3D-Coat's user data | `coat.io.dataPath()` at runtime (checked for a `UserPrefs` folder, never assumed); the installer asks the registry where `Documents` is, then the usual spots (and OneDrive), and takes `--documents DIR` / `COATMENU_DOCUMENTS` |
-| 3D-Coat's program folder | `coat.io.installPath()`, falling back to the path in the user folder's `executable.txt` |
-| 3D-Coat's own Python | product folders under ProgramData or Documents; every candidate has to run before it is used |
-| The extension itself | from its own location (inferred from `paths.py`) |
+| Find an item | Search by label, command ID, room or source. Filter by room, category and source. **Refresh** reloads host definitions and personal sources. The star toggles favorites. **Recent** lists up to 30 recently run commands and scripts. |
+| Arrange a menu | Drag rows, double-click a label or right-click to duplicate, copy, move, promote a group or locate a missing script. **Expand** controls how a group opens. **Position** pins an independent pie slot. |
+| Check the layout | Preview follows the selected tree row. With the Preview button focused, use arrows, digits, `Enter` and `Esc` to navigate. The editor highlights repeated commands, competing directions and missing scripts. Crowded pies use submenus or a scrollable list without changing the saved layout. |
+| Work in batches | Select several items or use **Add all**. Review duplicates, available rows and extra menus before confirming. Limits are 40 menus and 200 rows per level. Split large batches into additional menus when slots are available. Undo restores the entire batch in one step. |
+| Reuse a shortcut | In **Rooms**, preview and assign a destination menu for each room. Routing follows one assignment. The source menu is used when the destination is missing. The menu picker explains current, global, other-room and old bindings. Renaming can change a launcher ID and require rebinding in 3D-Coat. |
+| Recover a starter | Use **+ New ▸ Built-in lists** to restore a deliberately deleted menu. **+ New ▸ Compare built-in menus** shows the current build's rows alongside yours and can add an independent copy. |
+| Transfer menus | Export the current menu or all menus. On import, check just the menus you want. Existing matches start unchecked. Choose copy or replacement and inspect the comparison or the JSON changes. Whole-draft replacement is explicit. Check script paths and trust the script before running it. |
+| Change language | **Options ▸ Language** follows the host, English or 简体中文. Personal menu labels and command IDs stay as authored. |
 
-### Option 3 — from a checkout
+Edits, imports, room assignments and layout changes are drafts. `Ctrl+Z` undoes
+and `Ctrl+Y` redoes. Use **Save & apply** or `Ctrl+S` to update the active menus.
+Favorites, recent items, language and release behavior are stored separately
+in `data/preferences.json`.
 
-1. Clone this repository (or unzip the release archive), then run the installer from
-   the unzipped folder:
+## Data and recovery
 
-   ```
-   install\install.cmd
-   ```
+The extension folder is `<profile>/UserPrefs/Scripts/cExtensions/CoatMenu/`.
+Menus are in `data/menus.json`. Export before a major change.
 
-   or, from any Python 3.8+ interpreter:
+- **First start.** Starter commands are checked against native `cTemplates`
+  menu and tool definitions and IDs from `data/Languages/English.xml`.
+  Personal shortcuts and custom tools supplement search. An unmatched tool
+  filename remains visible but cannot run as a guessed ID. A command's actual
+  availability still depends on the build, active tool, room and scene.
+  If the installer lacks native definitions, the extension retries at startup.
+- **Updating.** The installer can append whole missing starters while preserving
+  existing menu entries, renamed presets, deliberate deletions and intentionally
+  empty configurations. Existing menus are never filled in from refreshed
+  defaults. Insufficient capacity leaves the original document intact.
+- **History.** A changed save keeps up to ten previous versions beside the
+  original. Use **Options ▸ Restore saved version**, review, apply to the draft
+  and save. If an external edit blocks saving, export your draft first or use
+  **Options ▸ Reload from disk**. Undo brings back the previous draft.
+- **Incomplete data.** Oversized or unsupported entries open read-only. Export
+  the entire original file before splitting the affected menu. A malformed
+  `menus.json` is moved to `menus.json.unreadable-<timestamp>`. Restore a valid
+  copy to `data/menus.json` before restarting or reinstalling. A quarantine
+  blocks automatic recovery while the active file is missing.
+- **Registration.** If the JSON was saved but Scripts registration is incomplete,
+  use **Options ▸ Retry registration**. It uses the saved file and leaves the
+  current draft alone. Diagnostics distinguish existing, newly inserted,
+  unconfirmed and failed registrations.
+- **Diagnostics.** **Options ▸ Diagnostics** displays a passive report and can
+  copy a redacted version. The separate tool test switches tools only after
+  confirmation and checks restoration. The Scripts diagnostic entry writes
+  `data/doctor.txt`. Check `CoatMenu.log` and `python_error.txt` in the profile.
+  Review any report before sharing it.
 
-   ```
-   python install\install.py
-   ```
+### Uninstall and restore
 
-   It copies the extension to `Documents\3DCoat\UserPrefs\Scripts\cExtensions\CoatMenu\`,
-   writes the menu item to `Scripts\ExtraMenuItems\CoatMenu.xml` and appends one
-   line to `Scripts\cExtensions\startup.txt`. Each of those is backed up only when
-   its content actually changes (the three most recent copies are kept). Nothing
-   outside 3D-Coat's user folder is touched.
-3. Restart 3D-Coat.
-4. Open **Scripts ▸ CoatMenu ▸ Show CoatMenu** (or **Edit menus** to build yours).
-5. Optional: in **Preferences ▸ Hotkeys**, bind a key to `Show CoatMenu` and to any
-   `CoatMenu_<Menu>` entry.
+Close 3D-Coat and run `install\install.cmd --uninstall`. Use `--documents`
+for a specific profile. The installer verifies the backup before removing
+managed files. It preserves personal folders, settings, history and quarantines.
 
-Uninstall:
+The backup is `<profile>/CoatMenu-menus-backup.json`, alongside `UserPrefs`.
+A legacy `lists.json` alone uses the same backup name. If both files exist,
+the additional backup is `<profile>/CoatMenu-lists-backup.json`. A later ZIP
+install can restore the primary backup if there is no active or legacy file
+and recovery is clear. Keep a separate copy when moving between machines.
 
+## Development checks
+
+Each test script runs in its own process. Installation tests use temporary
+profiles. Run the full suite in Bash from the project root.
+
+```bash
+bash verify.sh
+python tools/make_release.py --out dist/local-review
 ```
-install\install.cmd --uninstall
-```
 
-Your `data/menus.json` is backed up next to the extension instead of being
-deleted.
-
-## How it works
-
-* A `cExtension` loaded from `UserPrefs/Scripts/cExtensions/` pumps the Qt event
-  loop once per frame — that is what keeps the overlay alive inside 3D-Coat's
-  process.
-* The overlay is a frameless, always-on-top `Qt.ToolTip` widget, never a normal
-  window: no title bar, no taskbar entry, and it never takes focus away from
-  3D-Coat.
-* Keyboard is read with `GetAsyncKeyState` polling instead of `grabKeyboard()`, so
-  3D-Coat keeps receiving its own keys.
-* Entries run through `coat.ui.cmd("$CommandID")`; script entries go through
-  `coat.io.executeScript`.
-* Every menu gets a **generated launcher script**
-  (`actions/menus/CoatMenu_<Menu>.py`), because a 3D-Coat menu item points at a
-  file and one file cannot know which menu it belongs to. The three fixed entries
-  (Show CoatMenu / Edit menus / Diagnostics) live in
-  `Scripts/ExtraMenuItems/CoatMenu.xml`, which 3D-Coat reads at startup; the
-  one-per-menu entries are registered at runtime with `coat.ui.insertInMenu`, and
-  3D-Coat builds its `Scripts` list at startup - so a menu added in the editor is
-  registered straight away and appears in that list after a restart (or **Stop** /
-  **Start** in **Windows ▸ Panels ▸ Extensions**, which is quicker). The editor's
-  save line says which of the two just happened. Writing the entries in both places
-  would list every menu twice.
-* 3D-Coat writes its **own** `ExtraMenuItems/<id>.xml` for every entry it is asked
-  to insert, and never removes one - so a menu deleted in the editor used to stay in
-  the Scripts list forever. Launching the extension (or running an install) deletes
-  the copies whose menu is gone and takes those ids out of the running 3D-Coat; the
-  three fixed entries are only ever in `CoatMenu.xml`, never inserted as well.
-* Your menus live in `<ext>/data/menus.json`.
-* The bundled lists are built from **3D-Coat's own data** at the moment they are
-  made — its `cTemplates` menu files, its `English.xml` id table, your
-  `CustomTools` — and every id in a curated list is looked up in that id table
-  first, so a row is always something this build of 3D-Coat actually has.
-* The command catalog is cached for the session, so switching source in the editor
-  is instant (3D-Coat's 7711-entry translation table is parsed once).
-
-## Roadmap
-
-| Stage | Content |
-|---|---|
-| ✔ M1 | extension skeleton, cursor overlay, linear menu, click/hold/`Esc`, installer, tests |
-| ✔ M2 | `data/menus.json`, several menus + submenus, editor (sources, drag-and-drop, import/export), generated launchers |
-| ✔ M3 | radial pie renderer (same data), dwell submenus, per-menu list/pie switch |
-| ✔ M4 | Blender-style interaction, live preview, tools/script sources, conflict detection, doctor report |
-| ✔ M5 | packaging and polish: one-command release zip, changelog, README |
-| ✔ M6 | per-row `Expand` and `Position`, a bundled `Sculpt Ops` list, independence from other extensions |
-
-A screen-edge menu belt was considered and dropped — the overlay-at-the-cursor
-idea covers the same ground with less to hit by accident.
+The builder verifies the exact files and bytes in both archives against the
+installer's allowlist. Use the output directory above to keep local builds
+separate from published artifacts. A real host acceptance pass should include
+cold startup, opening the editor first, binding and reopening after a restart,
+running all three menus, switching rooms and opening at monitor edges.
 
 ## License
 

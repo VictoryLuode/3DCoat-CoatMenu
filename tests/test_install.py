@@ -17,7 +17,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 INSTALL = os.path.join(ROOT, "install", "install.py")
 
+from fake_coat import fake_definitions
+
 DOCS = tempfile.mkdtemp(prefix="coatmenu-install-")
+fake_definitions(Path(DOCS) / "3DCoat")
 USERPREF = os.path.join(DOCS, "3DCoat", "UserPrefs")
 os.makedirs(os.path.join(USERPREF, "Scripts", "cExtensions"), exist_ok=True)
 STARTUP = os.path.join(USERPREF, "Scripts", "cExtensions", "startup.txt")
@@ -193,7 +196,9 @@ Path(config_path).write_text(json.dumps(mine), encoding="utf-8")
 print("== uninstall ==")
 result = run("--uninstall")
 check(result.returncode == 0, "uninstall exits 0")
-check(not os.path.isdir(ext), "extension folder removed")
+check(not Path(ext, "CoatMenu.py").exists(), "extension entry removed")
+check(Path(ext, "notes.txt").is_file() and Path(mine_dir, "mine.py").is_file()
+      and copies[0].read_bytes() == bad_text.encode(), "personal files and quarantine survive")
 check(not os.path.isfile(xml), "menu xml removed")
 with open(STARTUP, encoding="utf-8") as fh:
     lines = fh.read().splitlines()
@@ -203,6 +208,7 @@ print("== uninstall touches nothing but its own files ==")
 # A second, controlled tree: another extension's item file and folder next to ours,
 # and the user's own edited lists - the whole round trip in one place.
 DOCS2 = tempfile.mkdtemp(prefix="coatmenu-roundtrip-")
+fake_definitions(Path(DOCS2) / "3DCoat")
 SCRIPTS2 = os.path.join(DOCS2, "3DCoat", "UserPrefs", "Scripts")
 STARTUP2 = os.path.join(SCRIPTS2, "cExtensions", "startup.txt")
 ITEMS2 = os.path.join(SCRIPTS2, "ExtraMenuItems")
@@ -291,6 +297,7 @@ print("== an uninstall that cannot back up the menus removes nothing ==")
 # has to stop the run. It used to be swallowed - the folder was removed anyway and
 # the lists went with it.
 DOCS3 = tempfile.mkdtemp(prefix="coatmenu-backupfail-")
+fake_definitions(Path(DOCS3) / "3DCoat")
 SCRIPTS3 = os.path.join(DOCS3, "3DCoat", "UserPrefs", "Scripts")
 STARTUP3 = os.path.join(SCRIPTS3, "cExtensions", "startup.txt")
 os.makedirs(os.path.join(SCRIPTS3, "cExtensions"), exist_ok=True)
@@ -342,6 +349,7 @@ with tempfile.TemporaryDirectory() as tmp:
     new = Path(tmp) / "3DCoat2026"
     for root in (old, new):
         (root / "UserPrefs").mkdir(parents=True)
+    fake_definitions(new)
     backup_name = "CoatMenu-menus-backup.json"
     (old / backup_name).write_text(json.dumps(edited), encoding="utf-8")
 

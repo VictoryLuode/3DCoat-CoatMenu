@@ -8,15 +8,30 @@ Each check corresponds to something that actually broke:
 """
 from __future__ import annotations
 
-import ast
 import os
 import subprocess
+import tempfile
+from pathlib import Path
 import sys
 
 ROOT = os.path.abspath(".")
 SRC = os.path.join(ROOT, "coat_side")
 sys.path.insert(0, SRC)
 sys.path.insert(0, os.path.join(ROOT, "tests"))
+
+from fake_coat import fake_definitions
+
+sandbox = tempfile.TemporaryDirectory(prefix="coatmenu-verify-source-")
+profile = Path(sandbox.name) / "3DCoat"
+fake_definitions(profile)
+prefs = profile / "UserPrefs"
+for folder in ("CustomTools", "CustomMenu", "Scripts"):
+    (prefs / folder).mkdir(parents=True)
+(prefs / "CustomTools" / "Example.txt").write_text("Example", encoding="utf-8")
+(prefs / "CustomMenu" / "Resample.command").write_text("Resample\n$Resample\n", encoding="utf-8")
+(prefs / "Scripts" / "Example.py").write_text("# example\n", encoding="utf-8")
+os.environ.update(COATMENU_DATA_ROOT=str(profile), COATMENU_DATA_DIR=str(profile / "data"),
+                  COATMENU_LOG_PATH=str(profile / "CoatMenu.log"))
 
 failures = []
 
@@ -68,7 +83,6 @@ print("== names referenced but never defined ==")
 # therefore resolves every module-level name for real. pyflakes would be better
 # still, but 3DCoat's bundled Python does not have it and the user's environment is
 # not ours to modify.
-import ast as _ast  # noqa: E402
 compiled = 0
 for base, dirs, files in os.walk(SRC):
     dirs[:] = [d for d in dirs if d != "__pycache__"]
@@ -84,7 +98,7 @@ for base, dirs, files in os.walk(SRC):
 check(not failures, f"{compiled} files compile")
 
 print()
-print("== every shipped menu still builds, on the real 3DCoat ==")
+print("== every shipped menu builds with isolated native definitions ==")
 from coatmenu.core import presets as P  # noqa: E402
 
 shipped = P.default_lists()
@@ -121,8 +135,14 @@ except Exception as exc:
 
 print()
 print("== the installer imports and runs ==")
-r = subprocess.run([sys.executable, os.path.join(ROOT, "install", "install.py")],
-                   capture_output=True, text=True, cwd=ROOT)
+with tempfile.TemporaryDirectory(prefix="coatmenu-verify-") as temp:
+    profile = Path(temp) / "3DCoat2026"
+    (profile / "UserPrefs").mkdir(parents=True)
+    fake_definitions(profile)
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "install", "install.py"),
+                        "--documents", str(profile)], capture_output=True, text=True, cwd=ROOT)
+    check((profile / "UserPrefs/Scripts/cExtensions/CoatMenu/data/menus.json").is_file(),
+          "all installation output stays in the selected temporary profile")
 check(r.returncode == 0, f"installer exit {r.returncode}")
 check("files copied" in r.stdout, "it reported what it copied")
 check("Presets" not in r.stdout, "and no longer lists a Presets menu")
@@ -131,5 +151,6 @@ print()
 if failures:
     print(f"VERIFY FAILED ({len(failures)}): " + "; ".join(failures[:5]))
     sys.exit(1)
+sandbox.cleanup()
 print("VERIFY PASSED")
 sys.exit(0)

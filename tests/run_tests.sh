@@ -7,7 +7,8 @@
 #
 # Note: MSYS paths must be handed to the native Windows interpreter in the
 # "C:/x/y" form (cygpath -m) - "//h/Dev/..." would be misread as H:\h\Dev\...
-set -u
+set -uo pipefail
+export PYTHONUTF8=1 PYTHONDONTWRITEBYTECODE=1
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(dirname "$HERE")"
@@ -22,12 +23,17 @@ find_python() {
     for cand in \
         "$HOME/Documents/3DCoat/python-3.11.9/python.exe" \
         "$(cygpath -u "${USERPROFILE:-$HOME}" 2>/dev/null)/Documents/3DCoat/python-3.11.9/python.exe"; do
-        if [ -n "$cand" ] && [ -x "$cand" ]; then
+        if [ -n "$cand" ] && [ -x "$cand" ] && "$cand" -c "import sys; import PySide6" >/dev/null 2>&1; then
             echo "$cand"
             return 0
         fi
     done
-    command -v python || command -v python3
+    for cand in python python3; do
+        if "$cand" -c "import sys; import PySide6" >/dev/null 2>&1; then
+            command -v "$cand"
+            return
+        fi
+    done
 }
 
 PY="$(find_python)"
@@ -37,19 +43,6 @@ if [ -z "$PY" ]; then
 fi
 echo "python: $PY"
 
-failed=0
-for test in "$HERE"/test_*.py; do
-    name="$(basename "$test")"
-    echo
-    echo "=== $name ==="
-    if ! QT_QPA_PLATFORM=offscreen "$PY" "$(cygpath -m "$test" 2>/dev/null || echo "$test")"; then
-        failed=$((failed + 1))
-    fi
-done
-
-echo
-if [ "$failed" -gt 0 ]; then
-    echo "SUITE FAILED: $failed file(s)"
-    exit 1
-fi
-echo "SUITE PASSED"
+cd "$ROOT" || exit 2
+RUNNER="$(cygpath -m "$HERE/run_suite.py" 2>/dev/null || echo "$HERE/run_suite.py")"
+QT_QPA_PLATFORM=offscreen "$PY" "$RUNNER"

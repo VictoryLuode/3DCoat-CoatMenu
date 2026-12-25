@@ -27,12 +27,14 @@ PIE = "pie"
 EXPAND_AUTO = "auto"
 EXPAND_INLINE = "inline"
 EXPAND_PANEL = "panel"
-EXPAND_MODES = (EXPAND_AUTO, EXPAND_INLINE, EXPAND_PANEL)
+EXPAND_PIE = "pie"
+EXPAND_MODES = (EXPAND_AUTO, EXPAND_INLINE, EXPAND_PANEL, EXPAND_PIE)
 
 EXPAND_LABELS = {
     EXPAND_AUTO: "Auto",
     EXPAND_INLINE: "Inline",
     EXPAND_PANEL: "Panel",
+    EXPAND_PIE: "Pie",
 }
 
 # Where a pie slot sits. ``auto`` spreads the slots evenly with the first one
@@ -93,6 +95,7 @@ class MenuItem:
     cmds: list[str] = field(default_factory=list)
     expand: str = EXPAND_AUTO
     position: str = POSITION_AUTO
+    extra: dict = field(default_factory=dict, repr=False)
 
     @property
     def clickable(self) -> bool:

@@ -81,6 +81,23 @@ class FakeCoat:
         return [arg for kind, arg in self.calls if kind == "script"]
 
 
+def fake_definitions(profile):
+    """A minimal program folder for first-run tests. Always use a temp profile."""
+    from pathlib import Path
+    profile = Path(profile)
+    program = profile.parent / "3DCoat-Install"
+    lang = program / "data" / "Languages"
+    lang.mkdir(parents=True, exist_ok=True)
+    ids = ("SCULPT_TRANSFORM", "SCULP_PRIM", "prm_SpherePrim", "ffBlob",
+           "Resample", "SmoothObject", "VIEW_SHADED", "VIEW_RELIEF_ONLY")
+    (lang / "English.xml").write_text("<Language>\n" + "".join(
+        f"<TextItem><ID>{cid}</ID><Text>{cid}</Text></TextItem>\n" for cid in ids)
+        + "</Language>", encoding="utf-8")
+    profile.mkdir(exist_ok=True)
+    (profile / "executable.txt").write_text(str(program / "3DCoat.exe"), encoding="utf-8")
+    return program
+
+
 def install_fake_coat(documents: str | None = None, source_dir: str | None = None,
                       install_root: str | None = None):
     """Put a fake ``coat`` on sys.modules and return it.

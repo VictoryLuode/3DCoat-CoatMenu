@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 import zipfile
 
@@ -56,8 +57,9 @@ def _readme(extension: str, version: str) -> str:
     return f"""{extension} {version} - custom menus for 3D-Coat
 {'=' * (len(extension) + len(version) + 33)}
 
-Blender-style custom menus: a pie or a list on a hotkey, a built-in list, and an
-editor panel to rearrange it.
+Build lists and pie menus with the CoatMenu editor. The three starter menus
+are QuickTool, Add and Shade. Shortcuts are managed by 3DCoat. Starter
+creation waits for native command definitions.
 
 This is a 3DCoat extension package (.3dcpack). Install it in 3D-Coat with
 Addons > Install Extension (older builds: File > Install extension) and pick
@@ -66,17 +68,32 @@ this file.
 A package can only add or replace files, so it cannot switch the extension on
 by itself. After installing, open Windows > Panels > Extensions, find
 {extension} and press Start - or tick Auto-Launch so it loads with 3D-Coat from
-now on. Then restart 3D-Coat once: the Scripts > {extension} entries are read
-from a menu file the extension writes on its first load.
+now on. Restart 3D-Coat once so the Scripts > {extension} entries are loaded.
+Use Edit menus to preview changes, then Save & apply. If a starter looks
+incomplete, + New > Compare built-in menus can add a separate copy.
+Options > Diagnostics offers a redacted report for troubleshooting.
 
 Licence: {LICENCE}. Source: {REPO_URL}
 """
 
 
+def add_file(archive, name: str, data: bytes):
+    """Avoid filesystem timestamps in both packages so repeat builds agree."""
+    info = zipfile.ZipInfo(name)
+    info.create_system = 0
+    info.external_attr = 0x20
+    info.compress_type = zipfile.ZIP_DEFLATED
+    archive.writestr(info, data)
+
+
 def build(out_path: str, extension: str = installer.EXTENSION_NAME,
           version: str | None = None) -> str:
     """Write the pack. ``out_path`` may be a file or a directory."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", extension):
+        raise ValueError("Invalid extension folder")
     version = version or extension_version()
+    if version != extension_version():
+        raise ValueError("Package version differs from __version__")
     if os.path.isdir(out_path) or out_path.endswith(("/", "\\")):
         out_path = os.path.join(out_path, f"{extension}-{version}.3dcpack")
     folder = os.path.join(PACK_FOLDER, extension).replace("\\", "/") + "/"
@@ -84,8 +101,9 @@ def build(out_path: str, extension: str = installer.EXTENSION_NAME,
     files = installer._iter_source_files()
     with zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED) as archive:
         for src, rel in files:
-            archive.write(src, folder + rel.replace("\\", "/"))
-        archive.writestr(folder + f"{extension}-README.txt", _readme(extension, version))
+            with open(src, "rb") as stream:
+                add_file(archive, folder + rel.replace("\\", "/"), stream.read())
+        add_file(archive, folder + f"{extension}-README.txt", _readme(extension, version).encode())
     return out_path
 
 
@@ -107,7 +125,7 @@ def main() -> int:
         names = archive.namelist()
     print(f"{args.extension} {version}")
     print(f"wrote {pack} ({os.path.getsize(pack)} bytes, {len(names)} entries)")
-    print(f"install: 3D-Coat ▸ Addons ▸ Install Extension ▸ this file")
+    print("install: 3D-Coat ▸ Addons ▸ Install Extension ▸ this file")
     print(f"then   : Windows ▸ Panels ▸ Extensions ▸ {args.extension} ▸ Start / Auto-Launch")
     return 0
 

@@ -89,8 +89,7 @@ class CoatMenuExtension(cPy.cCore.cExtension):
             # the user's config, and the paths inside them are absolute). 3DCoat
             # reads both at startup, so bring them up to date here. Nothing is
             # rewritten when it is already current.
-            # Menu items (and the keys set in the editor) go in here, not from the
-            # menu-building hook: see onExtendMenu.
+            # Register entries here. Binding keys remains entirely up to 3DCoat.
             menus.register_menu_items(config)
         except Exception:
             log("onStartup list registration failed", exc=True)

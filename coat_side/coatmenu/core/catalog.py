@@ -5,7 +5,7 @@ Where the entries you can put in a menu come from:
 1. **3DCoat's own menu definitions** - ``<install>/UserPrefs/StdScripts/cTemplates``
    (``MainMenu/*.py`` plus the room/tool scripts) call ``menu_item("<id>")`` for
    every menu entry 3DCoat has: ~600 command ids, authoritative, and living in the
-   program folder so they never get corrupted.
+   program folder alongside the native tool panels.
 2. ``Options_Hotkeys.xml`` - the ids that participate in 3DCoat's hotkey system,
    with the room each belongs to. **Parsed leniently on purpose**: 3DCoat rewrites
    this file with un-escaped ``&`` characters, which makes a strict XML parser
@@ -25,6 +25,8 @@ import os
 import re
 from dataclasses import dataclass
 
+from coatmenu.core import paths
+
 
 @dataclass
 class CommandEntry:
@@ -38,6 +40,8 @@ class CommandEntry:
 
     @property
     def cmd_string(self) -> str:
+        if self.source == "unresolved":
+            return ""
         return self.cid if self.cid.startswith("$") else "$" + self.cid
 
 
@@ -56,15 +60,15 @@ def install_root() -> str:
     """3DCoat's program folder (holds the authoritative menu definitions)."""
     try:
         import coat  # type: ignore
-        root = str(coat.io.installPath())
+        root = str(coat.io.installPath() or "")
         if root:
             return root
     except Exception:
         pass
     try:
         marker = os.path.join(_data_root(), "executable.txt")
-        with open(marker, encoding="utf-8", errors="replace") as fh:
-            exe = fh.read().strip().splitlines()[0].strip()
+        with open(marker, encoding="utf-8-sig", errors="replace") as fh:
+            exe = fh.read().strip().splitlines()[0].strip().strip('"')
         if exe:
             return os.path.dirname(exe)
     except Exception:
@@ -112,7 +116,9 @@ _MENU_ITEM = re.compile(r'menu_item\(\s*"([^"\n]+)"\s*\)\s*(?:#\s*(.*))?')
 _TEXT_ITEM = re.compile(r"<TextItem>(.*?)</TextItem>", re.S)
 # Readable names cost ~77ms to parse and the file only changes when 3DCoat is
 # updated, so keep the result per (path, mtime).
-_TRANSLATION_CACHE: dict[str, tuple[float, dict[str, str]]] = {}
+_TRANSLATION_CACHE: dict[str, tuple[tuple, dict[str, str]]] = {}
+_NATIVE_CACHE = None
+_COMMAND_PROFILE = None
 _ALL_COMMANDS_CACHE: list["CommandEntry"] | None = None
 # 3DCoat decorates its own labels with colour and icon markers: {CY}…{C},
 # {maticon bool_intersection}. They are instructions to the UI, not words.
@@ -209,8 +215,7 @@ def iter_hotkey_blocks(path: str | None = None) -> list[dict]:
                 "ctrl": _tag(block, "Ctrl").lower() == "true",
                 "alt": _tag(block, "Alt").lower() == "true",
                 "shift": _tag(block, "Shift").lower() == "true",
-                # 1 when the key was set by hand in Preferences ▸ Hotkeys. CoatMenu
-                # only ever *proposes* defaults, so it leaves those alone.
+                # 1 when the key was set by hand in Preferences ▸ Hotkeys.
                 "user_defined": _tag(block, "UserDefined") == "1",
             }
         )
@@ -341,13 +346,10 @@ def read_my_tools(root: str | None = None) -> list[CommandEntry]:
             out.append(entry)
             matched.add(bare)
     out.sort(key=lambda e: (e.hint, e.label.lower()))
-    # A preset with no panel entry still gets a row - it may be a tool this build
-    # does not ship, and the family tag is the one 3DCoat uses for user presets.
+    # A filename alone cannot tell us a native tool id or its family prefix.
     for bare in mine:
-        if bare in matched:
-            continue
-        out.append(CommandEntry(cid=f"[extension]{bare}", label=bare,
-                                source="toolpanel", hint="Other"))
+        if bare not in matched:
+            out.append(CommandEntry(cid=bare, label=bare, source="unresolved", hint="Other"))
     return out
 
 
@@ -358,7 +360,8 @@ def read_script_commands(root: str | None = None, limit: int = 400) -> list[Comm
     if not os.path.isdir(root):
         return out
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in ("__pycache__", ".vscode", ".tools")]
+        dirnames[:] = sorted(d for d in dirnames if d not in ("__pycache__", ".vscode", ".tools")
+                             and not (dirpath == root and d.casefold() in ("cextensions", "cmodules")))
         for name in sorted(filenames):
             if not name.endswith(".py") or name.startswith("_"):
                 continue
@@ -380,10 +383,7 @@ def read_translations(path: str | None = None) -> dict[str, str]:
     changed. Treat the returned dict as read-only.
     """
     path = path if path is not None else english_xml_path()
-    try:
-        stamp = os.path.getmtime(path)
-    except OSError:
-        stamp = 0.0
+    stamp = paths.file_stamp(path)
     cached = _TRANSLATION_CACHE.get(path)
     if cached is not None and cached[0] == stamp:
         return cached[1]
@@ -401,12 +401,19 @@ def read_translations(path: str | None = None) -> dict[str, str]:
         for entity, char in (("&lt;", "<"), ("&gt;", ">"), ("&quot;", '"'),
                              ("&apos;", "'"), ("&amp;", "&")):
             name = name.replace(entity, char)
-        name = clean_label(name)
+        name = clean_label(name.replace("&gt;", ">").replace("&lt;", "<"))
         if not name or len(name) > 60:
             continue
         out[cid] = name
     _TRANSLATION_CACHE[path] = (stamp, out)
     return out
+
+
+def localized_labels(language: str) -> dict[str, str]:
+    root = install_root()
+    if language == "zh" and root:
+        return read_translations(os.path.join(root, "data", "Languages", "Chinese.xml"))
+    return {}
 
 
 def read_all_commands(translations: dict[str, str] | None = None) -> list[CommandEntry]:
@@ -419,14 +426,19 @@ def read_all_commands(translations: dict[str, str] | None = None) -> list[Comman
     the combination costs ~80ms cold and under a millisecond warm, and the editor
     asks for it every time the source dropdown changes.
     """
-    global _ALL_COMMANDS_CACHE
-    if translations is None and _ALL_COMMANDS_CACHE is not None:
+    global _ALL_COMMANDS_CACHE, _COMMAND_PROFILE
+    profile = (install_root(), paths.file_stamp(hotkeys_path()))
+    if translations is None and _ALL_COMMANDS_CACHE is not None and profile == _COMMAND_PROFILE:
         return _ALL_COMMANDS_CACHE
 
     merged: dict[str, CommandEntry] = {}
     for entry in read_menu_commands():
         merged[entry.cid] = entry
+    for entry in read_toolpanel_commands():
+        merged.setdefault(entry.cid, entry)
     for entry in read_hotkey_commands():
+        if entry.cid.casefold().startswith(("execute:", "script:", "coatmenu_")):
+            continue  # Script launchers are not command ids.
         existing = merged.get(entry.cid)
         if existing is None:
             merged[entry.cid] = entry
@@ -448,24 +460,44 @@ def read_all_commands(translations: dict[str, str] | None = None) -> list[Comman
     rows.sort(key=lambda e: (e.label.lower(), e.cid))
     if translations is None:
         _ALL_COMMANDS_CACHE = rows
+        _COMMAND_PROFILE = profile
     return rows
+
+
+def refresh() -> None:
+    """Explicitly rebuild user sources and host labels on the next read."""
+    global _ALL_COMMANDS_CACHE, _NATIVE_CACHE
+    _ALL_COMMANDS_CACHE = _NATIVE_CACHE = None
+    _TRANSLATION_CACHE.clear()
+
+
+def _native_stamp() -> tuple:
+    """Watch actual definitions, including nested panel files added after setup."""
+    root = c_templates_root()
+    files = [paths.file_stamp(english_xml_path())]
+    if root:
+        for folder, dirs, names in os.walk(root):
+            dirs[:] = sorted(d for d in dirs if d != "__pycache__")
+            files.extend(paths.file_stamp(os.path.join(folder, n)) for n in sorted(names)
+                         if n.endswith(".py"))
+    return root, tuple(files)
+
+
 def known_command_ids() -> set[str]:
-    """Every command id this build of 3DCoat defines (lower-cased, without ``$``).
-
-    The menu definitions alone are not enough to check a curated list against:
-    plenty of real commands (the primitive shapes, the view modes) never appear
-    in a ``menu_item()`` template. ``English.xml`` is the UI's own id table - one
-    entry per id, ~7700 of them - so it is the authoritative universe, and a
-    curated list can look an id up in it instead of shipping a row that does
-    nothing on a build that does not have it.
-
-    Empty string set when the program folder cannot be read at all: then there is
-    nothing to check against, and callers should keep their rows rather than drop
-    everything (see ``presets``).
-    """
-    ids = {str(cid).lstrip("$").lower() for cid in read_translations()}
-    ids |= {entry.cid.lstrip("$").lower() for entry in read_all_commands()}
+    """Native definitions only. Hotkeys and custom shortcuts are search sources."""
+    global _NATIVE_CACHE
+    stamp = _native_stamp()
+    if _NATIVE_CACHE is not None and stamp == _NATIVE_CACHE[0]:
+        return _NATIVE_CACHE[1].copy()
+    # The display table omits long, blank or formatted translations.
+    # These are still native ids, including primitive tool parameters.
+    raw = _read_text(english_xml_path())
+    ids = {_tag(block, "ID").lstrip("$").casefold() for block in _TEXT_ITEM.findall(raw)}
+    for source in (read_menu_commands, read_toolpanel_commands):
+        ids.update(row.cid.lstrip("$").casefold() for row in source())
     ids.discard("")
+    if ids:
+        _NATIVE_CACHE = (stamp, ids.copy())
     return ids
 
 

@@ -4,8 +4,8 @@ CoatMenu - the lists we ship on a first run.
 The shipped set is one person's working set - ``QuickTool``, ``Add`` and ``Shade``
 (a pie) - in that order, and it is everything we ship: there is no second, optional
 set of lists to browse. What each of them holds is decided **at the moment the list
-is built**, against the build of 3DCoat that is running, so a list can never hold a
-row that does nothing:
+is built**, against the build of 3DCoat that is running, using its native definitions. Execution
+also depends on the active room and tool.
 
 * ``QuickTool`` / ``Shade`` - curated lists of 3DCoat's own commands (see the data
   below).
@@ -29,7 +29,7 @@ written on.
 from __future__ import annotations
 
 from coatmenu.core import catalog
-from coatmenu.core.config import Menu, MenuConfig, item_from_json, preset_family
+from coatmenu.core.config import MAX_LISTS, Menu, MenuConfig, item_from_json, preset_family
 from coatmenu.core.menu_model import (
     COMMAND,
     LIST,
@@ -55,10 +55,8 @@ BUILTIN_PRIMITIVES: list[tuple[str, str]] = [
     ("Tube", "prm_TubePrim"),
     ("Capsule", "prm_CapsulePrim"),
     ("NGon", "prm_NGonPrim"),
-    ("Torus", "prm_TorusPrim"),
     ("Lathe", "prm_LathePrim"),
     ("Text", "prm_TextPrim"),
-    ("Image", "prm_ImagePrim"),
 ]
 
 FFD_PRIMITIVES: list[tuple[str, str]] = [
@@ -105,21 +103,14 @@ def _universe() -> set[str]:
 
 
 def _known(universe: set[str], cid: str) -> bool:
-    """True when *cid* is a command this build has (or when we cannot tell)."""
-    if not universe:
-        return True
-    key = str(cid or "").lstrip("$").strip().lower()
-    if not key:
-        return False
-    return key in universe or key.split("::")[0] in universe
+    key = str(cid or "").lstrip("$").strip().casefold()
+    if key.startswith("voxelsculpttool::"):
+        return key in universe or key.split("::", 1)[1] in universe
+    return key in universe
 
 
 def _drop_unknown(items: list[MenuItem], universe: set[str]) -> list[MenuItem]:
-    """Rows whose command this build does not define are left out; rest is kept.
-
-    An empty *universe* means the program folder could not be read, so nothing can
-    be checked: the rows stay as they are rather than being dropped wholesale.
-    """
+    """Validate every step, including primitive tool selection and parameters."""
     out: list[MenuItem] = []
     for item in items:
         if item.kind == SUBMENU:
@@ -128,25 +119,18 @@ def _drop_unknown(items: list[MenuItem], universe: set[str]) -> list[MenuItem]:
                 item.children = children
                 out.append(item)
             continue
-        if item.kind == COMMAND and item.cid and not _known(universe, item.cid):
-            continue
+        if item.kind == COMMAND:
+            if not all(_known(universe, cid) for cid in (item.cmds or [item.cid])):
+                continue
         out.append(item)
     return out
 
 
-def _list_from_rows(name: str, rows: list, mode: str = LIST) -> Menu:
-    """Build one curated list: parse the rows, then drop what this build lacks.
-
-    When an id table we *could* read leaves nothing behind, the list says so instead
-    of coming back empty: a menu that opens with no rows at all looks broken, and
-    this is the one case where that is our doing rather than the user's.  (With no id
-    table to check against, ``_drop_unknown`` keeps the rows - see there.)
-    """
+def _list_from_rows(name: str, rows: list, mode: str, universe: set[str] | None) -> Menu:
     items = [item for item in (item_from_json(raw) for raw in rows) if item is not None]
-    universe = _universe()
-    kept = _drop_unknown(items, universe)
-    if not kept and universe:
-        kept = [header(f"{name}: none of its commands exist in this build")]
+    kept = _drop_unknown(items, _universe() if universe is None else universe)
+    if not any(i.kind in (COMMAND, SUBMENU) for i in kept):
+        kept = [header(f"{name}: no verified commands available")]
     return Menu(name=name, items=kept, mode=mode, preset=PRESET_MARKERS[name])
 
 
@@ -159,11 +143,15 @@ def _list_from_rows(name: str, rows: list, mode: str = LIST) -> Menu:
 # ``VIEWSPECULARCOLORONLY`` and ``VIEWWIREFRAME`` - no underscores - are not in
 # 3DCoat's id table at all, so a row using them does nothing.)
 QUICKTOOL_MENU_ROWS: list = [
-    # Synced with the menus the extension actually runs (tests/sync_defaults.py). The
-    # live copy also holds rows from another extension (`[extension]Sculpt_Array`
-    # and friends) - this build cannot define those ids, and a shipped row must never
-    # do nothing, so they stay out.
+    # These literal ids are defined by the host's sculptTools.py panel.
     {"header": "Object"},
+    {"id": "[extension]Sculpt_Array", "label": "Array"},
+    {"id": "[extension]VoxLayer", "label": "Vox Layer"},
+    {"separator": True},
+    {"id": "[extension]SCULPT_RECTSPLIT", "label": "Split"},
+    {"id": "[extension]SCULPT_CLONE", "label": "Clone"},
+    {"id": "{clone}[extension]SCULPT_CUTNCLONE", "label": "Cut & Clone"},
+    {"separator": True},
     "Resample",
     {"id": "SmoothObject", "label": "Smooth All"},
     {"separator": True},
@@ -199,23 +187,22 @@ SHADE_MENU_ROWS: list = [
 ]
 
 
-def quicktool_list(mode: str = LIST) -> Menu:
+def quicktool_list(mode: str = LIST, *, universe: set[str] | None = None) -> Menu:
     """The ``QuickTool`` list: the volume/curve commands reached for while sculpting."""
-    return _list_from_rows("QuickTool", QUICKTOOL_MENU_ROWS, mode)
+    return _list_from_rows("QuickTool", QUICKTOOL_MENU_ROWS, mode, universe)
 
 
-def shade_list(mode: str = PIE) -> Menu:
+def shade_list(mode: str = PIE, *, universe: set[str] | None = None) -> Menu:
     """The ``Shade`` pie: view modes, shading switches and overlays."""
-    return _list_from_rows("Shade", SHADE_MENU_ROWS, mode)
+    return _list_from_rows("Shade", SHADE_MENU_ROWS, mode, universe)
 
 
 # --- primitives --------------------------------------------------------------
 def _prim_rows(pairs: list[tuple[str, str]], universe: set[str]) -> list[MenuItem]:
-    return [sequence(label, [NEUTRALISE, PRIM_TOOL, f"$VoxelSculptTool::{param}"])
-            for label, param in pairs if _known(universe, param)]
+    return _drop_unknown([builtin_row(label, param) for label, param in pairs], universe)
 
 
-def primitive_groups() -> list[tuple[str, list[MenuItem]]]:
+def primitive_groups(universe: set[str] | None = None) -> list[tuple[str, list[MenuItem]]]:
     """(group label, rows) - the shapes, in the order the menu presents them.
 
     A ``Mesh Prims`` group used to sit in here, pointing
@@ -223,27 +210,25 @@ def primitive_groups() -> list[tuple[str, list[MenuItem]]]:
     ship - the shapes live in the program folder's ``data/ObjPens`` - so every row
     of it did nothing. It is gone rather than shipped broken.
     """
-    universe = _universe()
+    universe = _universe() if universe is None else universe
     return [
         ("Built-in Prims\u2026", _prim_rows(BUILTIN_PRIMITIVES, universe)),
         ("FFD Prims\u2026", _prim_rows(FFD_PRIMITIVES, universe)),
     ]
 
 
-def primitives_list(mode: str = LIST) -> Menu:
+def primitives_list(mode: str = LIST, *, universe: set[str] | None = None) -> Menu:
     """The ``Add`` list.
 
     The built-in shapes sit straight on the list - they are the ones you reach for
     constantly - while the FFD group stays folded into a submenu so the list does
     not grow past a screenful.
     """
-    items: list[MenuItem] = [builtin_row(label, param)
-                             for label, param in BUILTIN_PRIMITIVES
-                             if _known(_universe(), param)]
-    items.append(separator())
-    for label, rows in primitive_groups()[1:]:
-        if rows:
-            items.append(submenu(label, rows))
+    (_, items), (label, ffd) = primitive_groups(universe)
+    if ffd:
+        if items:
+            items.append(separator())
+        items.append(submenu(label, ffd))
     return Menu(name="Add", items=items, mode=mode,
                 preset=PRESET_MARKERS["Add"])
 
@@ -271,9 +256,14 @@ def _check_builders() -> None:
 _check_builders()
 
 
-def default_lists() -> list[Menu]:
+def default_lists(universe: set[str] | None = None) -> list[Menu]:
     """Every shipped list, built for this build of 3DCoat (first-run config)."""
-    return [_BUILDERS[name]() for name in DEFAULT_LISTS]
+    ids = _universe() if universe is None else universe
+    return [_BUILDERS[name](universe=ids) for name in DEFAULT_LISTS]
+
+
+def available(menu: Menu) -> bool:
+    return any(row.kind in (COMMAND, SUBMENU) for row in menu.items)
 
 
 def build(name: str) -> Menu | None:
@@ -283,7 +273,8 @@ def build(name: str) -> Menu | None:
     back after he deleted it (rows built against the 3DCoat that is running now).
     """
     make = _BUILDERS.get(str(name or "").strip())
-    return make() if make is not None else None
+    result = make() if make is not None else None
+    return result if result and available(result) else None
 
 
 def _preset_family(marker: str) -> str:
@@ -319,7 +310,8 @@ def _by_marker(config: MenuConfig, marker: str):
     return None
 
 
-def install_presets(config: MenuConfig, names: tuple[str, ...] = DEFAULT_LISTS) -> list[str]:
+def install_presets(config: MenuConfig, names: tuple[str, ...] = DEFAULT_LISTS,
+                    *, universe: set[str] | None = None) -> list[str]:
     """Add preset lists that are **missing**. A menu that exists is never touched.
 
     The rule this exists to hold (see AGENTS.md): the menus in the config are the
@@ -332,23 +324,21 @@ def install_presets(config: MenuConfig, names: tuple[str, ...] = DEFAULT_LISTS) 
     A hand-built list of the same name (no ``preset`` marker) always wins, and is
     left alone too.
     """
-    added: list[str] = []
-    for name in names:
-        make = _BUILDERS.get(name)
-        if make is None:
+    if config.dropped_entries:
+        return []
+    pending = []
+    for name in dict.fromkeys(names):
+        marker = PRESET_MARKERS.get(name)
+        if (not marker or config.by_name(name) or _by_marker(config, marker)
+                or _was_deleted(config, Menu(name=name, preset=marker))):
             continue
-        fresh = make()
-        if _was_deleted(config, fresh):
-            # He deleted this one on purpose - the editor records that now. "Not
-            # found" is otherwise indistinguishable from "he never had it", and
-            # adding it back means his deletion gets undone by an update.
-            continue
-        if config.find(name) is not None:
-            # His list of that name - ours was renamed, or he built his own.
-            continue
-        if _by_marker(config, fresh.preset) is not None:
-            # Ours from an earlier version, under a name of his choosing.
-            continue
-        config.menus.append(fresh)
-        added.append(name)
-    return added
+        pending.append(name)
+    if not pending:
+        return []
+    ids = _universe() if universe is None else universe
+    additions = [_BUILDERS[name](universe=ids) for name in pending]
+    additions = [menu for menu in additions if available(menu)]
+    if len(config.menus) + len(additions) > MAX_LISTS:
+        return []  # Never leave a half-installed set at the capacity boundary.
+    config.menus.extend(additions)
+    return [menu.name for menu in additions]

@@ -16,6 +16,20 @@ if defined ProgramData (
 )
 if defined COAT_PY goto :run
 
+rem Prefer a deliberately selected data folder to an unrelated Documents profile.
+set "SELECTED=%COATMENU_DOCUMENTS%"
+if /i "%~1"=="--documents" set "SELECTED=%~2"
+if /i "%~2"=="--documents" set "SELECTED=%~3"
+if defined SELECTED (
+    for /d %%D in ("%SELECTED%" "%SELECTED%\3DCoat*") do if exist "%%~D\UserPrefs\" (
+        for /d %%P in ("%%~D\python-*") do if not defined COAT_PY if exist "%%~P\python.exe" (
+            "%%~P\python.exe" -c "%PROBE%" >nul 2>nul
+            if not errorlevel 1 set "COAT_PY=%%~P\python.exe"
+        )
+    )
+)
+if defined COAT_PY goto :run
+
 rem Older builds unpack Python alongside UserPrefs.
 set "DOCS="
 for /f "tokens=2,*" %%A in ('reg query "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders" /v Personal 2^>nul ^| findstr /i "Personal"') do set "DOCS=%%B"
@@ -52,5 +66,5 @@ echo Using Python "%COAT_PY%"
 :done
 set "RESULT=%ERRORLEVEL%"
 :finish
-pause
+if not defined COATMENU_NO_PAUSE pause
 exit /b %RESULT%

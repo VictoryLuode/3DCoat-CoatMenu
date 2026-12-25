@@ -10,13 +10,14 @@ our log. It is the first thing to read before guessing.
 from __future__ import annotations
 
 import os
+import re
 import sys
 import time
 
 from coatmenu import __version__
 from coatmenu.core import bindings as bindings_mod
-from coatmenu.core import catalog, menus, menus_registry, paths
-from coatmenu.core.config import MenuConfig, config_readable, unreadable_copies
+from coatmenu.core import catalog, menus, menus_registry, paths, rooms
+from coatmenu.core.config import MenuConfig, unreadable_copies
 from coatmenu.core.hotkeys import read_bindings
 from coatmenu.core.log import log, log_path
 
@@ -31,15 +32,17 @@ def startup_path() -> str:
 
 def _tail(path: str, count: int) -> list[str]:
     try:
-        with open(path, encoding="utf-8", errors="replace") as fh:
-            return [line.rstrip("\n") for line in fh.readlines()[-count:]]
+        with open(path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - 65536))
+            return fh.read().decode("utf-8", errors="replace").splitlines()[-count:]
     except OSError:
         return []
 
 
 def _startup_lists_us(path: str) -> bool:
     try:
-        with open(path, encoding="utf-8", errors="replace") as fh:
+        with open(path, encoding="utf-8-sig", errors="replace") as fh:
             return any(line.strip() == "CoatMenu" for line in fh)
     except OSError:
         return False
@@ -64,12 +67,18 @@ def tool_probe(limit: int = PROBE_LIMIT) -> list[str]:
     except Exception as exc:  # pragma: no cover
         return [f"  tool probe    : GetCurrentToolID failed ({exc})"]
 
+    if not active or active == "None":
+        return ["  tool probe skipped: cannot determine the current tool"]
     lines = [f"  active tool   : {active}"]
-    probes = [entry.cid for entry in catalog.read_my_tools()][:limit]
+    probes = [entry.cid for entry in catalog.read_my_tools()
+              if getattr(entry, "source", "toolpanel") == "toolpanel"][:limit]
+    if not probes:
+        return lines + ["  tool probe skipped: no verified native tools"]
     for cid in probes:
         cmd = cid if cid.startswith("$") else "$" + cid
         try:
-            coat.ui.cmd(cmd)
+            if coat.ui.cmd(cmd) is False:
+                raise RuntimeError("tool selection rejected")
             now = str(coat.GetCurrentToolID())
         except Exception as exc:
             lines.append(f"    {cmd}  ->  error: {exc}")
@@ -79,8 +88,13 @@ def tool_probe(limit: int = PROBE_LIMIT) -> list[str]:
     if probes:
         cmd = active if active.startswith("$") else "$" + active
         try:
-            coat.ui.cmd(cmd)
-            lines.append(f"    restored      ->  {coat.GetCurrentToolID()}")
+            if coat.ui.cmd(cmd) is False:
+                raise RuntimeError("tool restoration rejected")
+            final = str(coat.GetCurrentToolID())
+            if final.lstrip("$") != active.lstrip("$"):
+                lines.append(f"    restore FAILED: expected {active}, got {final}")
+            else:
+                lines.append(f"    restored      ->  {final}")
         except Exception as exc:
             lines.append(f"    restore failed: {exc}")
     return lines
@@ -93,11 +107,18 @@ def config_line() -> str:
     look true, so the doctor says it outright instead of reporting "ok".
     """
     path = paths.config_path()
-    if not os.path.exists(path):
-        return "MISSING (a starter is written on the next start)"
     copies = unreadable_copies(path)
-    if not config_readable(path):
-        return f"UNREADABLE - left as it is ({path})"
+    if not os.path.exists(path):
+        if copies:
+            return f"MISSING / QUARANTINED - repair {os.path.basename(copies[-1])} as menus.json"
+        return "MISSING - defaults require native definitions at startup"
+    try:
+        config = MenuConfig.load(path)
+        if config.dropped_entries:
+            return f"TRUNCATED / READ-ONLY - {config.load_issue}. Export the original for recovery."
+        config.validate()
+    except Exception as exc:
+        return f"UNREADABLE - repair the original ({exc})"
     if copies:
         return f"ok, but {len(copies)} unreadable copy kept: {os.path.basename(copies[-1])}"
     return "ok"
@@ -156,9 +177,12 @@ def _old_ids_line(config: MenuConfig) -> str:
     return f"  old ids       : {', '.join(stale) if stale else 'none'}"
 
 
-def report(config=None) -> str:
-    """The whole picture, as plain text."""
-    cfg = config if config is not None else menus.get_config()
+def report(config=None, *, probe: bool = False) -> str:
+    """Passive by default. Never reconcile a partial file during diagnostics."""
+    try:
+        cfg = config if config is not None else MenuConfig.load(paths.config_path())
+    except Exception:
+        cfg = MenuConfig()
     binds = bindings_mod.describe(cfg)
     startup = startup_path()
 
@@ -166,7 +190,10 @@ def report(config=None) -> str:
         "CoatMenu doctor",
         f"  version       : {__version__}",
         f"  time          : {time.strftime('%Y-%m-%d %H:%M:%S')}",
-        f"  Python        : {sys.version.split()[0]}",
+        f"  Python        : {sys.version.split()[0]} ({sys.executable})",
+        f"  Qt            : {getattr(sys.modules.get('PySide6.QtCore'), 'qVersion', lambda: 'not loaded')()}",
+        f"  room          : {rooms.current() or 'unknown'}",
+        f"  registration  : {menus.registration or 'no runtime results'}",
         f"  PySide6       : {getattr(sys.modules.get('PySide6'), '__version__', 'not loaded')}",
         f"  program       : {catalog.install_root() or 'unknown'}",
         f"  profile       : {paths.data_root()}",
@@ -188,27 +215,36 @@ def report(config=None) -> str:
             f"    - {lst.name}  mode={lst.mode}  rows={len(lst.items)}"
             f"  key={binds.for_menu(lst.name) or 'unbound'}"
         )
+        out.extend(f"      {entry}" for entry in binds.details.get(lst.name, []))
+    out.extend(f"  legacy key    : {entry}" for entry in binds.legacy)
     out.append(f"  hotkey clashes: {'; '.join(binds.conflicts) or 'none'}")
     out.append(_menu_items_line(cfg))
     out.append(_old_ids_line(cfg))
     out.append("  keys          : bind them in 3DCoat - hover the entry in "
                "Scripts > CoatMenu and press END")
     # Leftovers from the old insertInMenu path would list every menu twice.
-    items_dir = os.path.join(paths.scripts_dir(), "ExtraMenuItems")
-    try:
-        leftovers = sorted(
-            name for name in os.listdir(items_dir)
-            if name.startswith("CoatMenu_") and name.endswith(".xml")
-        )
-        out.append(f"  extra items   : {', '.join(leftovers) if leftovers else 'none'}")
-    except OSError:
-        out.append("  extra items   : (folder missing)")
-    out.extend(tool_probe())
+    leftovers = menus_registry.persisted_menu_items(paths.menu_xml_path(), paths.extension_root())
+    out.append("  persisted ids : " + (", ".join(mid for mid, _ in leftovers) or "none"))
+    if probe:
+        out.extend(tool_probe())
 
     path = log_path()
     out.append(f"  log           : {path}")
     out.extend(f"    | {line}" for line in _tail(path, LOG_TAIL_LINES))
     return "\n".join(out)
+
+
+def shareable(text: str) -> str:
+    """Remove all log payloads and absolute paths, including embedded traceback paths."""
+    private = ("program", "profile", "extension", "data", "log", "startup.txt")
+    lines = []
+    for line in text.splitlines():
+        if line.startswith("    | "):
+            continue
+        if line.strip().split(":", 1)[0].strip() in private:
+            continue
+        lines.append(re.sub(r"(?i)(?:[a-z]:[\\/]|\\\\|/(?:home|Users|tmp)/).*", "<path>", line))
+    return "\n".join(lines)
 
 
 def run(config=None) -> str:

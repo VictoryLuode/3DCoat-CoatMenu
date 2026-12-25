@@ -11,14 +11,14 @@ from __future__ import annotations
 
 import os
 
-from coatmenu.core import menus, paths
+from coatmenu.core import menus, paths, rooms
 from coatmenu.core.config import MenuConfig
 from coatmenu.core.hotkeys import find_trigger_vk
 from coatmenu.core.menus_registry import (MAIN_MENU_ID, MAIN_MENU_LABEL, find_menu,
                                           menu_entries, menu_ids)
 from coatmenu.core.log import log
 from coatmenu.core.menu_model import MenuItem, header, separator, submenu
-from coatmenu.ui import popup
+from coatmenu.ui import popup, strings
 
 # Main entry id/label (kept as module constants for callers and tests).
 MENU_HOTKEY_ID = MAIN_MENU_ID
@@ -36,11 +36,12 @@ def apply_labels() -> None:
     except Exception:
         return
     config = menus.get_config()
+    strings.refresh()
     for menu_id, label, _script in menu_entries(
         config, paths.extension_root(), paths.entry_scripts_dir()
     ):
         try:
-            coat.ui.addTranslation(menu_id, label)
+            coat.ui.addTranslation(menu_id, strings.tr(label))
         except Exception as exc:
             log(f"addTranslation({menu_id}) failed: {exc}")
 
@@ -55,7 +56,12 @@ def show_main_menu(script_path: str = "") -> None:
     """Show the list index at the cursor."""
     try:
         config = _config()
-        rows: list[MenuItem] = [submenu(lst.name, lst.items) for lst in config.menus]
+        strings.refresh()
+        rows: list[MenuItem] = []
+        for menu in config.menus:
+            item = submenu(menu.name, list_rows(menu))
+            item.expand = "pie" if menu.mode == "pie" else "panel"
+            rows.append(item)
         if not rows:
             log("show_main_menu: no menus configured")
             return
@@ -63,7 +69,7 @@ def show_main_menu(script_path: str = "") -> None:
         rows.append(separator())
         rows.append(
             MenuItem(
-                label="Edit menus\u2026",
+                label=strings.tr("Edit menus\u2026"),
                 kind="script",
                 path=os.path.join(paths.extension_root(), "actions", "CoatMenu_Editor.py"),
             )
@@ -86,7 +92,8 @@ def list_rows(target) -> list[MenuItem]:
     """
     items = list(target.items)
     if not items:
-        items = [header("this menu is empty - use Edit menus to fill it")]
+        strings.refresh()
+        items = [header(strings.tr("this menu is empty - use Edit menus to fill it"))]
     return items
 
 
@@ -104,8 +111,11 @@ def show_list(key: str, script_path: str = "") -> None:
         if script_path:
             candidates.append("execute:" + script_path)
         vk = find_trigger_vk(candidates)
+        target = rooms.route(config, target)
         items = list_rows(target)
-        log(f"show_list: {target.name} ({len(items)} rows), trigger_vk={vk}")
+        # The generated launcher already logs each call. Keep extra detail opt-in.
+        if os.environ.get("COATMENU_DEBUG") == "1":
+            log(f"show_list: {target.name} ({len(items)} rows), trigger_vk={vk}")
         popup.show_menu(items, trigger_vk=vk, title=target.name, mode=target.mode)
     except Exception:
         log("show_list failed", exc=True)

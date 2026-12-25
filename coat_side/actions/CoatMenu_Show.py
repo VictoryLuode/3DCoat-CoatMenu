@@ -26,8 +26,9 @@ if _ROOT not in sys.path:
 def _log_raw(message: str) -> None:
     """Append to CoatMenu.log without importing our package (it may be broken)."""
     try:
+        message = f"Python {sys.version.split()[0]} {sys.executable} | extension {_ROOT}\n{message}"
         path = os.environ.get("COATMENU_LOG_PATH") or os.path.join(
-            os.path.expanduser("~"), "Documents", "3DCoat", "CoatMenu.log"
+            os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(_ROOT)))), "CoatMenu.log"
         )
         with open(path, "a", encoding="utf-8") as fh:
             fh.write(f"[entry:CoatMenu_Show] {message}\n")

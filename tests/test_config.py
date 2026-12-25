@@ -33,7 +33,7 @@ FAKE = install_fake_coat(DOCS, COAT_SIDE)
 # against 3DCoat 2025's English.xml). This is what a curated list is filtered by.
 _LANG = os.path.join(DOCS, "3DCoat-Install", "data", "Languages")
 os.makedirs(_LANG, exist_ok=True)
-_PRIM_IDS = ["prm_SpherePrim", "prm_CubPrim", "prm_EllipsePrim", "prm_CylinderPrim",
+_PRIM_IDS = ["SCULPT_TRANSFORM", "SCULP_PRIM", "Resample", "VIEW_SHADED", "prm_SpherePrim", "prm_CubPrim", "prm_EllipsePrim", "prm_CylinderPrim",
              "prm_ConePrim", "prm_TubePrim", "prm_CapsulePrim", "prm_NGonPrim",
              "prm_LathePrim", "prm_TextPrim",
              "ffBlob", "ffCube", "ffCylinder", "ffTorus", "ffRing", "ffDisc",
@@ -48,7 +48,7 @@ from coatmenu.core import menus_registry as registry  # noqa: E402
 from coatmenu.core import presets  # noqa: E402
 from coatmenu.core.config import MenuConfig, Menu, item_from_json, item_to_json, slugify, starter_config  # noqa: E402
 from coatmenu.core.menu_model import (  # noqa: E402
-    COMMAND, EXPAND_AUTO, EXPAND_MODES, SUBMENU, POSITION_MODES, MenuItem,
+    COMMAND, EXPAND_MODES, SUBMENU, POSITION_MODES, MenuItem,
 )
 
 failures: list[str] = []
@@ -212,7 +212,7 @@ sculpt_script = registry.entry_script_path(entry_dir, "Sculpt")
 check(os.path.isfile(sculpt_script), "launcher script written per list")
 with open(sculpt_script, encoding="utf-8") as fh:
     source = fh.read()
-check("show_list('Sculpt'" in source, "launcher calls show_list with its slug")
+check("show_list('CoatMenu_Sculpt'" in source, "launcher passes the full unique id")
 check("def main()" in source and "\nmain()\n" in source, "launcher is unconditional (no __name__ guard)")
 check("if __name__" not in source, "no __name__ guard in the generated launcher")
 check("_schedule_self_removal" in source,
@@ -244,7 +244,7 @@ second_launcher = os.path.join(clash_entry, "CoatMenu_Cut_Fill-2.py")
 check(os.path.isfile(second_launcher), "the second menu gets a launcher file of its own")
 with open(second_launcher, encoding="utf-8") as fh:
     second_source = fh.read()
-check("show_list('Cut_Fill-2'" in second_source,
+check("show_list('CoatMenu_Cut_Fill-2'" in second_source,
       "and that launcher opens the second menu, not the first")
 check(registry.find_menu(clash, "Cut_Fill-2") is clash.menus[1],
       "which is what the lookup hands back")
@@ -289,7 +289,7 @@ check(len(nasty_files) == 1, f"the launcher is still written ({nasty_files})")
 nasty_path = os.path.join(nasty_dir, nasty_files[0])
 with open(nasty_path, encoding="utf-8") as fh:
     nasty_source = fh.read()
-nasty_slug = registry.menu_slugs(nasty_cfg)[0][0]
+nasty_slug = registry.menu_ids(nasty_cfg)[0][0]
 check(f"show_list({nasty_slug!r}" in nasty_source, "the call still names its own menu")
 try:
     nasty_tree = ast.parse(nasty_source)

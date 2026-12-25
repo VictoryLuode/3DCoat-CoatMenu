@@ -2,9 +2,8 @@
   "_comment": "release.sh 的唯一配置：本仓的版本落点、CHANGELOG、打包命令、产物。改这里，不改 release.sh。",
   "changelog": "CHANGELOG.md",
   "title_prefix": "CoatMenu",
-  "package": "",
-  "artifacts": "",
-  "summary_placeholder": "TODO: what changed, in the user's words",
+  "package": "tools/make_release.py",
+  "artifacts": ["dist/CoatMenu-v{version}.zip", "dist/CoatMenu-{version}.3dcpack"],
   "targets": [
     {
       "path": "coat_side/coatmenu/__init__.py",

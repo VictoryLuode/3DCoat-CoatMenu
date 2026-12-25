@@ -32,12 +32,13 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QApplication, QWidget
 
-from coatmenu.core import runner
+from coatmenu.core import preferences, runner
 from coatmenu.core.log import log
 from coatmenu.core.menu_model import (  # noqa: F401  (re-exported for callers/tests)
     COMMAND,
     EXPAND_INLINE,
     EXPAND_PANEL,
+    EXPAND_PIE,
     HEADER,
     LIST,
     PIE,
@@ -54,7 +55,7 @@ from coatmenu.core.menu_model import (  # noqa: F401  (re-exported for callers/t
     title_item,
 )
 from coatmenu.ui import cursor as cursor_tool
-from coatmenu.ui import system
+from coatmenu.ui import radial, system
 from coatmenu.ui import theme
 
 # ---------------------------------------------------------------------------
@@ -66,6 +67,8 @@ VK_LBUTTON = 0x01
 VK_RETURN = 0x0D
 VK_UP = 0x26
 VK_DOWN = 0x28
+VK_LEFT = 0x25
+VK_RIGHT = 0x27
 VK_1 = 0x31  # .. VK_9 = 0x39, the digit row (Blender's pie shortcut keys)
 
 
@@ -103,6 +106,8 @@ class MenuPopup(QWidget):
     def __init__(self, parent_popup: "MenuPopup | None" = None, mode: str = LIST) -> None:
         super().__init__(None)
         self._mode = mode if mode in (LIST, PIE) else LIST
+        self._requested_mode = self._mode
+        self._angles: list[float] = []
         self._items: list[MenuItem] = []
         self._pie_items: list[MenuItem] = []
         self._pie_rects: list[list[QRectF]] = []      # one list of buttons per slot
@@ -116,7 +121,12 @@ class MenuPopup(QWidget):
         # one-button slot ignores it.
         self._hover_button: int = 0
         self._trigger_vk: int = 0
-        self._transient: bool = True
+        self._transient = parent_popup._transient if parent_popup else True
+        self._selection_callback = None
+        self._position_callback = None
+        self._release_armed = False
+        self._child_item = None
+        self._drag_slot = -1
         self._anchor: "QPoint | None" = None
         self._parent = parent_popup
         self._child: "MenuPopup | None" = None
@@ -187,8 +197,13 @@ class MenuPopup(QWidget):
     # -- geometry ---------------------------------------------------------
 
     def set_items(self, items: list[MenuItem]) -> None:
+        self._dwell.stop()
         self._close_child()
         self._items = list(items)
+        self._mode = self._requested_mode
+        self._hover_button = 0
+        self._drag_slot = -1
+        self._press_pos = None
         self._scroll = 0
         if self._mode == PIE:
             self._rebuild_pie()
@@ -207,6 +222,21 @@ class MenuPopup(QWidget):
     def set_transient(self, transient: bool) -> None:
         """A preview panel never closes itself - the editor owns its lifetime."""
         self._transient = bool(transient)
+        if not self._transient:
+            self._poll.stop()
+            self._release_armed = False
+
+    def set_preview_callbacks(self, select, position=None) -> None:
+        self.set_transient(False)
+        self._selection_callback = select
+        self._position_callback = position
+
+    def _available(self) -> tuple[int, int]:
+        try:
+            area = self._screen_for(self._anchor).availableGeometry()
+            return area.width(), area.height()
+        except AttributeError:
+            return 1920, 1080
 
     def _rebuild_rows(self) -> None:
         """Lay out every row (the geometry the painter and the hit test share)."""
@@ -234,7 +264,9 @@ class MenuPopup(QWidget):
         # Cap the panel: a list longer than the screen scrolls (see wheelEvent and
         # the arrow keys) instead of pushing its last rows out of reach.
         limit = self._viewport_limit()
-        self.setFixedSize(width + theme.PADDING * 2, min(self._content_height, limit))
+        available, height = self._available()
+        self.setFixedSize(min(available, width + theme.PADDING * 2),
+                          min(self._content_height, limit, height))
         self._scroll_max = max(0, self._content_height - self.height())
         self._scroll = max(0, min(self._scroll, self._scroll_max))
 
@@ -285,35 +317,40 @@ class MenuPopup(QWidget):
         if self._mode == PIE:
             return -1
         for idx, (_y, item, _h) in enumerate(self._rows):
-            if item.clickable or item.is_branch:
+            if item.enabled and (item.clickable or item.is_branch):
                 return idx
         return -1
 
     # -- pie geometry -----------------------------------------------------
 
-    def _rebuild_pie(self) -> None:
-        """Lay the buttons out around the centre - Blender's pie, not a wheel.
+    def _as_list(self) -> None:
+        self._mode = LIST
+        self._angles = []
+        self._pie_items = []
+        self._pie_rects = []
+        self._pie_targets = []
+        self._pie_expanded = []
+        if not self._items:
+            self._items = [header("Empty menu")]
+        self._rebuild_rows()
 
-        Each slot sits ``PIE_SLOT_DISTANCE`` from the middle in its own direction.
-        A slot that is a small group (``PIE_INLINE_MAX`` children or fewer) draws
-        its children **stacked in place**, the way Blender's Shading pie shows
-        Material/Wireframe; bigger groups still unfold into a child panel.
-
-        Geometry is kept as rects so the painter and the hit test cannot drift.
-        """
+    def _rebuild_pie(self, panels_only=False) -> None:
+        """Lay out measured rectangles or use a scrollable, temporary fallback."""
         self._pie_items = [i for i in self._items if i.clickable or i.is_branch]
         self._rows = []
         self._pie_rects = []
         self._pie_targets = []
         self._pie_expanded = []
+        self._scroll_max = 0
         count = len(self._pie_items)
-        min_size = int(2 * (theme.PIE_SLOT_DISTANCE + theme.PIE_CENTRE_RING
-                            + theme.PADDING))
-        if not count:
-            self.setFixedSize(min_size, min_size)
+        max_w, max_h = self._available()
+        if not count or count * theme.PIE_BUTTON_MIN_W * theme.PIE_SLOT_HEIGHT > max_w * max_h:
+            self._as_list()
             return
-
-        metrics = QFontMetrics(self._font)
+        self._angles = radial.directions(self._pie_items)
+        label_font = QFont(self._font)
+        label_font.setPointSize(theme.PIE_LABEL_SIZE)
+        metrics = QFontMetrics(label_font)
         slot_buttons: list[list[MenuItem]] = []
         widths: list[float] = []
         room = theme.PIE_DIGIT_HINT_W + theme.PADDING * 3
@@ -325,8 +362,8 @@ class MenuPopup(QWidget):
             )
             if item.expand == EXPAND_INLINE and item.is_branch and children:
                 inline = True          # pinned open, however many there are
-            elif item.expand == EXPAND_PANEL and item.is_branch:
-                inline = False         # pinned to a panel, however few there are
+            if panels_only or item.expand in (EXPAND_PANEL, EXPAND_PIE):
+                inline = False
             if inline:
                 buttons = children
                 self._pie_expanded.append(True)
@@ -340,17 +377,17 @@ class MenuPopup(QWidget):
 
         step = theme.PIE_SLOT_HEIGHT + theme.PIE_BUTTON_GAP
         heights = [len(buttons) * step - theme.PIE_BUTTON_GAP for buttons in slot_buttons]
-        # Push the ring out until neighbouring slots cannot touch: at N slots the
-        # distance between two slot centres is 2*R*sin(pi/N), so R has to clear
-        # the widest slot. Blender grows its pie the same way.
-        gap = math.sin(math.pi / count) if count > 1 else 1.0
-        needed = max(widths) / (2.0 * gap) if count > 1 else 0.0
-        self._slot_distance = max(float(theme.PIE_SLOT_DISTANCE), needed * 1.06)
-        half = max(max(widths) / 2.0, max(heights) / 2.0, theme.PIE_CENTRE_RING / 2.0)
-        size = int(2 * (self._slot_distance + half + theme.PADDING))
-        self.setFixedSize(size, size)
-
-        cx = cy = size / 2.0
+        self._slot_distance, total_w, total_h = radial.geometry(
+            self._angles, widths, heights, float(theme.PIE_SLOT_DISTANCE),
+            theme.PIE_CENTRE_RING * 2, theme.PADDING)
+        if total_w > max_w or total_h > max_h:
+            if not panels_only and any(self._pie_expanded):
+                self._rebuild_pie(panels_only=True)
+            else:
+                self._as_list()
+            return
+        self.setFixedSize(total_w, total_h)
+        cx, cy = total_w / 2, total_h / 2
         for index, buttons in enumerate(slot_buttons):
             angle = math.radians(self._slot_angle(index))
             bx = cx + math.sin(angle) * self._slot_distance
@@ -368,21 +405,7 @@ class MenuPopup(QWidget):
         return QPointF(self.width() / 2.0, self.height() / 2.0)
 
     def _slot_angle(self, index: int) -> float:
-        """Direction of a slot: 0 deg = straight up, increasing clockwise.
-
-        A slot pinned with ``where`` takes that compass point; the rest spread
-        evenly with the first one straight up, so the layout is learnable (4 slots
-        land on up / right / down / left, not on the four corners).
-
-        The painter, the hit test and the submenu placement all use this, so the
-        button you point at is the button that lights up.
-        """
-        if 0 <= index < len(self._pie_items):
-            pinned = POSITION_ANGLES.get(self._pie_items[index].position)
-            if pinned is not None:
-                return pinned
-        span = 360.0 / max(1, len(self._pie_items))
-        return index * span
+        return self._angles[index] if 0 <= index < len(self._angles) else 0.0
 
     def _slot_rects(self, index: int) -> list[QRectF]:
         """Every button rect of one slot (a slot may stack several)."""
@@ -463,11 +486,15 @@ class MenuPopup(QWidget):
     def set_mode(self, mode: str) -> None:
         """Switch list <-> pie (the widget survives, its layout is rebuilt)."""
         mode = mode if mode in (LIST, PIE) else LIST
+        self._requested_mode = mode
         if mode != self._mode:
+            self._dwell.stop()
             self._close_child()
             self._mode = mode
 
     def _row_at(self, pos: QPoint) -> int:
+        if not self.rect().contains(pos):
+            return -1
         y_pos = pos.y() + self._scroll
         for idx, (y, _item, h) in enumerate(self._rows):
             if y <= y_pos < y + h:
@@ -496,31 +523,36 @@ class MenuPopup(QWidget):
 
     # -- submenus ---------------------------------------------------------
 
-    def _open_child(self, index: int) -> None:
+    def _open_child(self, index: int, item: MenuItem | None = None) -> None:
         """Open (or re-target) the child panel for a branch row/segment."""
         try:
-            item = self._item_at_index(index)
-            if item is None or not item.is_branch:
+            if not self.isVisible() or not self._root().isVisible():
+                return
+            self._dwell.stop()
+            item = item or self._item_at_index(index)
+            if item is None or not item.is_branch or not item.enabled:
                 self._close_child()
                 return
-            if self._child is not None and self._child_index == index and self._child.isVisible():
+            if self._child is not None and self._child_item is item and self._child.isVisible():
                 return
             self._close_child()
             if not item.children:
                 return
 
-            child = MenuPopup(parent_popup=self)
+            child = MenuPopup(parent_popup=self, mode=PIE if item.expand == EXPAND_PIE else LIST)
+            child._anchor = self.mapToGlobal(self.rect().center())
             child.set_items(item.children)
             # Nothing is highlighted until the cursor actually enters the child,
             # otherwise it would look like release-to-run would fire that row.
             child._hover = -1
             child.setWindowOpacity(1.0)
-            child.show()
             child.move(self._child_position(index, child))
+            child.show()
             child.update()
             self._child = child
             self._child_index = index
-            self._grace.stop()
+            self._child_item = item
+            self._cancel_grace()
             self.update()
         except Exception:
             log("popup._open_child failed", exc=True)
@@ -532,19 +564,16 @@ class MenuPopup(QWidget):
         across a menu towards your target does not flash panels open.
         """
         try:
-            if self._hover < 0:
+            if self._hover < 0 or not self.isVisible() or not self._root().isVisible():
                 return
-            if self._slot_expanded(self._hover):
-                return  # the children are already on screen
-            item = self._item_at_index(self._hover)
+            item = self._hover_item()
             if item is not None and item.is_branch:
-                self._open_child(self._hover)
+                self._open_child(self._hover, item)
         except Exception:
             log("popup dwell failed", exc=True)
 
     def _child_position(self, index: int, child: "MenuPopup") -> QPoint:
-        screen = QGuiApplication.screenAt(QPoint(self.x() + 10, self.y() + 10)) \
-            or QGuiApplication.primaryScreen()
+        screen = self._screen_for(self.mapToGlobal(self.rect().center()))
         try:
             area = screen.availableGeometry()
         except AttributeError:
@@ -560,7 +589,7 @@ class MenuPopup(QWidget):
                 x = self.x() + anchor.x() - outward - child.width()
             y = self.y() + anchor.y() - child.height() / 2.0
         else:
-            row_y = self._rows[index][0]
+            row_y = self._rows[index][0] - self._scroll
             x = self.x() + self.width() - theme.SUBMENU_OVERLAP
             if x + child.width() > area.right():
                 x = self.x() - child.width() + theme.SUBMENU_OVERLAP
@@ -576,17 +605,19 @@ class MenuPopup(QWidget):
     def _close_child(self) -> None:
         child = self._child
         self._child = None
+        self._child_item = None
         self._child_index = -1
         if child is not None:
             child.dismiss()
-        self.update()
+            child.deleteLater()
+            self.update()
 
     def _maybe_close_child(self) -> None:
         child = self._child
         if child is None:
             return
         try:
-            if child.underMouse():
+            if any(p.underMouse() for p in child.child_panels()):
                 return
         except Exception:
             pass
@@ -665,6 +696,7 @@ class MenuPopup(QWidget):
             slot_rects = self._slot_rects(index)
             targets = self._slot_targets(index)
             slot_hot = index == self._hover
+            digit_button = self._digit_button(index) if index < 9 else -1
             for button_index, rect in enumerate(slot_rects):
                 target = targets[button_index] if button_index < len(targets) else item
                 # Only the button under the cursor lights up: a slot that stacks a
@@ -674,7 +706,7 @@ class MenuPopup(QWidget):
                 highlighted = (slot_hot
                                and (len(slot_rects) == 1 or button_index == self._hover_button)
                                and (target.clickable or target.is_branch))
-                enabled = target.enabled and target.clickable
+                enabled = target.enabled and (target.clickable or target.is_branch)
                 painter.setPen(Qt.NoPen)
                 painter.setBrush(QColor(*(theme.HOVER_BG if highlighted else theme.SEGMENT_BG)))
                 painter.drawRoundedRect(rect, theme.PIE_BUTTON_RADIUS, theme.PIE_BUTTON_RADIUS)
@@ -686,8 +718,8 @@ class MenuPopup(QWidget):
                     painter.setPen(QColor(*theme.TEXT))
                 else:
                     painter.setPen(QColor(*theme.TEXT_DIM))
-                # The digit belongs to the slot, so only its first button shows it.
-                hint = str(index + 1) if (button_index == 0 and index < 9) else ""
+                # The hint and the target always identify the same active button.
+                hint = str(index + 1) if button_index == digit_button else ""
                 room = float(theme.PIE_DIGIT_HINT_W) if hint else 0.0
                 text_box = QRectF(rect.left() + theme.PADDING, rect.top(),
                                   max(10.0, rect.width() - room - theme.PADDING * 2),
@@ -705,7 +737,7 @@ class MenuPopup(QWidget):
                                       room, rect.height())
                     painter.drawText(hint_box, Qt.AlignCenter, hint)
 
-                if button_index == 0 and item.is_branch and not self._slot_expanded(index):
+                if target.is_branch:
                     # A dot in the accent colour instead of a glyph: no font
                     # dependency, and it reads as "there is more this way".
                     painter.setPen(Qt.NoPen)
@@ -754,7 +786,8 @@ class MenuPopup(QWidget):
                         self.width() - theme.ROW_PADDING_H * 2,
                         h,
                         Qt.AlignVCenter | Qt.AlignLeft,
-                        item.label,
+                        self._bold_fm.elidedText(item.label, Qt.ElideRight,
+                                                 max(1, self.width() - theme.ROW_PADDING_H * 2)),
                     )
                     continue
 
@@ -767,7 +800,8 @@ class MenuPopup(QWidget):
                         self.width() - theme.ROW_PADDING_H * 2,
                         h,
                         Qt.AlignVCenter | Qt.AlignLeft,
-                        item.label,
+                        self._bold_fm.elidedText(item.label, Qt.ElideRight,
+                                                 max(1, self.width() - theme.ROW_PADDING_H * 2)),
                     )
                     painter.setPen(QPen(QColor(*theme.SEPARATOR), 1))
                     painter.drawLine(
@@ -801,7 +835,10 @@ class MenuPopup(QWidget):
                 else:
                     painter.setPen(QColor(*theme.TEXT_DIM))
 
-                text = item.label
+                available = self.width() - theme.ROW_PADDING_H * 2 - theme.SCROLLBAR_W
+                if item.is_branch:
+                    available -= theme.ARROW_WIDTH
+                text = self._fm.elidedText(item.label, Qt.ElideMiddle, max(1, available))
                 painter.drawText(
                     theme.ROW_PADDING_H,
                     y,
@@ -833,31 +870,26 @@ class MenuPopup(QWidget):
         self._cancel_grace()
         pos = self._event_pos(event)
         self._cursor_local = pos
-        idx = self._index_at_pos(pos)
-        button = 0
         if self._mode == PIE:
-            hit = self._pie_hit(pos)
-            if hit is not None:
-                idx, button = hit
-        if idx != self._hover or button != self._hover_button:
+            idx, button = self._pie_hit(pos) or (-1, 0)
+        else:
+            idx, button = self._row_at(pos), 0
+        changed = idx != self._hover or button != self._hover_button
+        if changed:
             self._hover = idx
             self._hover_button = button
             self.update()
-        item = self._item_at_index(idx)
-        if item is None:
-            self._dwell.stop()
-            self._close_child()
-            return
-        if item.is_branch:
-            # Let the cursor settle before unfolding (Blender-style dwell); a slot
-            # that draws its children in place has nothing left to unfold.
-            if not self._slot_expanded(idx) and (
-                    self._child is None or self._child_index != idx):
+        item = self._hover_item()
+        if item is not None and item.is_branch and self._child_item is not item:
+            if self._drag_slot < 0 and (changed or not self._dwell.isActive()):
                 self._dwell.start()
         else:
             self._dwell.stop()
-            if self._child is not None:
-                self._close_child()
+            if self._child is not None and self._child_item is not item:
+                if item is None:
+                    self._start_grace()
+                else:
+                    self._close_child()
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         # Blender semantics: a right click cancels, a left click only arms the
@@ -868,47 +900,97 @@ class MenuPopup(QWidget):
             return
         if event.button() == Qt.LeftButton:
             self._press_pos = self._event_pos(event)
+            if self._mode == PIE and self._position_callback and not self._root()._transient:
+                self._drag_slot = self._pie_index_at(self._press_pos)
+                self._dwell.stop()
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
-        if event.button() != Qt.LeftButton:
+        if event.button() != Qt.LeftButton or self._press_pos is None:
             return
-        self._activate_at(self._event_pos(event))
+        pos = self._event_pos(event)
+        start, self._press_pos = self._press_pos, None
+        slot, self._drag_slot = self._drag_slot, -1
+        if (0 <= slot < len(self._pie_items) and self._position_callback
+                and not self._root()._transient
+                and (pos - start).manhattanLength() >= QApplication.startDragDistance()):
+            delta = QPointF(pos) - self._centre_point()
+            direction = "auto"
+            if math.hypot(delta.x(), delta.y()) > theme.PIE_CENTRE_RING:
+                angle = math.degrees(math.atan2(delta.x(), -delta.y())) % 360
+                direction = min(POSITION_ANGLES,
+                                key=lambda d: abs((POSITION_ANGLES[d] - angle + 180) % 360 - 180))
+            self._position_callback(self._pie_items[slot], direction)
+            return
+        self._activate_at(pos)
+
+    def _target_at(self, pos: QPoint):
+        if self._mode == PIE:
+            return self._pie_click_item(pos) or (-1, None)
+        index = self._row_at(pos)
+        return index, self._item_at_index(index)
 
     def _activate_at(self, pos: QPoint) -> None:
-        """Run whatever sits at *pos* (or close, if that is where the release was)."""
+        index, item = self._target_at(pos)
         if self._mode == PIE:
-            hit = self._pie_click_item(pos)
-            if hit is None:
-                self._root().dismiss()
-                return
-            slot, item = hit
-            if item.is_branch and not self._slot_expanded(slot):
-                self._open_child(slot)  # a big group still unfolds into a panel
-                return
-            if not item.clickable:
-                self._root().dismiss()
-                return
-            self._root().dismiss()
-            run_item(item)
-            return
+            self._hover_button = (self._pie_hit(pos) or (-1, 0))[1]
+        self._hover = index
+        self._dispatch(index, item)
 
-        idx = self._index_at_pos(pos)
-        item = self._item_at_index(idx)
-        if item is None:
-            self._root().dismiss()
+    def _dispatch(self, index: int, item: MenuItem | None) -> None:
+        """All input paths, including child panels, pass the root preview guard."""
+        root = self._root()
+        if not root.isVisible() or not self.isVisible() or self not in root.child_panels():
             return
+        if item is None or not item.enabled or not (item.clickable or item.is_branch):
+            if root._transient:
+                root.dismiss()
+            return
+        self._dwell.stop()
         if item.is_branch:
-            self._open_child(idx)
+            self._open_child(index, item)
+        if not root._transient:
+            if root._selection_callback:
+                root._selection_callback(item)
+            self.update()
             return
-        if not item.clickable:
-            # headers and separators are not targets: releasing on one closes
-            self._root().dismiss()
-            return
-        self._root().dismiss()
-        run_item(item)
+        if item.clickable and not item.is_branch:
+            root.dismiss()
+            run_item(item)
+
+    def select_preview(self, item: MenuItem) -> bool:
+        """Highlight the matching object; expand the path to a nested row."""
+        if self._root()._transient:
+            return False
+
+        def contains(row):
+            return row is item or any(contains(c) for c in row.children)
+
+        for index in range(self._count_items()):
+            row = self._item_at_index(index)
+            if not contains(row):
+                continue
+            self._hover = index
+            self._hover_button = 0
+            self._ensure_visible(index)
+            self.update()
+            if self._mode == PIE and self._slot_expanded(index):
+                for i, target in enumerate(self._slot_targets(index)):
+                    if contains(target):
+                        self._hover_button = i
+                        row = target
+                        break
+            if row is item:
+                if self._child_item is not row:
+                    self._close_child()
+                return True
+            self._open_child(index, row)
+            return self._child is not None and self._child.select_preview(item)
+        return False
 
     def leaveEvent(self, _event) -> None:  # noqa: N802
-        self._hover = self._first_interactive()
+        self._dwell.stop()
+        if not self._child:
+            self._hover = -1
         self._cursor_local = None
         self.update()
         self._start_grace()
@@ -928,9 +1010,10 @@ class MenuPopup(QWidget):
         """Show at *anchor* (screen coords), clamped to the screen."""
         self.set_trigger_vk(trigger_vk)
         self._close_child()
-        # The rows were laid out before we knew which screen this opens on, and a
-        # second monitor is often a different height - cap the panel for *this* one.
+        previous = self._available()
         self._anchor = anchor
+        if previous != self._available():
+            self.set_items(self._items)
         self._fit_height()
         pos = self._clamped_position(anchor)
         self.move(pos)
@@ -939,7 +1022,7 @@ class MenuPopup(QWidget):
         self.update()
         if theme.FADE_IN:
             self._fade_tick()
-        if not self.is_child:
+        if not self.is_child and self._transient:
             self._poll.start()
 
     def _clamped_position(self, anchor: QPoint) -> QPoint:
@@ -952,7 +1035,7 @@ class MenuPopup(QWidget):
 
         Either way a panel that would run off the screen is moved back on.
         """
-        screen = QGuiApplication.screenAt(anchor) or QGuiApplication.primaryScreen()
+        screen = self._screen_for(anchor)
         try:
             area = screen.availableGeometry()
         except AttributeError:
@@ -963,8 +1046,8 @@ class MenuPopup(QWidget):
             # stay wrapped around the cursor, so it never flips to the other side.
             x = anchor.x() - self.width() // 2
             y = anchor.y() - self.height() // 2
-            x = min(max(x, area.left()), max(area.left(), area.right() - self.width()))
-            y = min(max(y, area.top()), max(area.top(), area.bottom() - self.height()))
+            x = min(max(x, area.left()), max(area.left(), area.right() - self.width() + 1))
+            y = min(max(y, area.top()), max(area.top(), area.bottom() - self.height() + 1))
             return QPoint(int(x), int(y))
 
         x, y = anchor.x(), anchor.y()
@@ -1019,37 +1102,65 @@ class MenuPopup(QWidget):
             return
         self.dismiss()
 
-    def _poll_keys(self) -> None:
-        """Arrow keys move the highlight; Enter opens a group or runs the entry.
+    def _handle_key(self, vk: int) -> bool:
+        """One key press is consumed by one visible panel."""
+        panel = self.child_panels()[-1]
+        self._cancel_grace()
+        for visible in self.child_panels():
+            visible._dwell.stop()
+        if vk == VK_ESCAPE or (vk == VK_LEFT and panel.is_child):
+            self._escape()
+        elif vk in (VK_DOWN, VK_UP):
+            panel._move_hover(1 if vk == VK_DOWN else -1)
+        elif vk == VK_RETURN:
+            panel._activate_hover()
+        elif vk == VK_RIGHT:
+            item = panel._hover_item()
+            if item is not None and item.is_branch:
+                panel._open_child(panel._hover, item)
+        elif VK_1 <= vk < VK_1 + 9:
+            index = vk - VK_1
+            item = panel._digit_target(index)
+            if item is not None:
+                if panel._mode != PIE:
+                    index = next(i for i, (_, row, _) in enumerate(panel._rows) if row is item)
+                panel._hover = index
+                panel._hover_button = panel._digit_button(index) if panel._mode == PIE else 0
+                panel._ensure_visible(index)
+                panel._dispatch(index, item)
+        else:
+            return False
+        return True
 
-        Edge-triggered: the keys are read by polling, so a held key must not race
-        through the whole list.
-        """
-        for vk, delta in ((VK_DOWN, 1), (VK_UP, -1)):
-            down = is_key_down(vk)
-            if down and not self._keys_down.get(vk):
-                self._move_hover(delta)
-            self._keys_down[vk] = down
+    def _poll_keys(self) -> bool:
+        # Snapshot every edge before acting. Enter and a digit in the same
+        # frame cannot execute two actions or leak into a newly opened child.
+        down = {key: is_key_down(key) for key in self._navigation_keys()}
+        old, self._keys_down = self._keys_down, down
+        for key, pressed in down.items():
+            if pressed and not old.get(key):
+                return self._handle_key(key)
+        return False
 
-        enter = is_key_down(VK_RETURN)
-        if enter and not self._keys_down.get(VK_RETURN):
-            self._activate_hover()
-        self._keys_down[VK_RETURN] = enter
+    @staticmethod
+    def _navigation_keys():
+        return (VK_ESCAPE, VK_LEFT, VK_RIGHT, VK_RETURN, VK_UP, VK_DOWN,
+                *range(VK_1, VK_1 + 9))
 
     def _move_hover(self, delta: int) -> None:
-        """Move the highlight to the next actionable row / slot."""
-        count = len(self._pie_items) if self._mode == PIE else len(self._rows)
-        if not count:
+        """Visit every actionable button, including the rows of an inline stack."""
+        if self._mode == PIE:
+            targets = [(i, b) for i, slot in enumerate(self._pie_targets)
+                       for b, row in enumerate(slot) if row.enabled and (row.clickable or row.is_branch)]
+        else:
+            targets = [(i, 0) for i in range(len(self._rows)) if self._is_actionable(i)]
+        if not targets:
             return
-        index = self._hover
-        for _step in range(count):
-            index = (index + delta) % count
-            if self._is_actionable(index):
-                self._hover = index
-                self._hover_button = 0  # the keyboard works a slot at a time
-                self._ensure_visible(index)
-                self.update()
-                return
+        current = (self._hover, self._hover_button)
+        index = targets.index(current) if current in targets else (-1 if delta > 0 else 0)
+        self._hover, self._hover_button = targets[(index + delta) % len(targets)]
+        self._ensure_visible(self._hover)
+        self.update()
 
     def _hover_item(self) -> MenuItem | None:
         """The entry the cursor is on.
@@ -1066,48 +1177,30 @@ class MenuPopup(QWidget):
 
     def _activate_hover(self) -> None:
         """Enter: unfold a group, otherwise run the highlighted entry."""
-        index = self._hover
         item = self._hover_item()
-        if item is None:
-            return
-        if item.is_branch and not (self._mode == PIE and self._slot_expanded(index)):
-            self._open_child(index)
-            return
-        if item.clickable:
-            # The whole menu goes, not just the panel the item sits in: leaving the
-            # parent panels up after running something would be a stuck menu.
-            self._root().dismiss()
-            run_item(item)
+        if item is not None:
+            self._dispatch(self._hover, item)
 
     def _is_actionable(self, index: int) -> bool:
         item = self._item_at_index(index)
-        return item is not None and (item.clickable or item.is_branch)
+        return item is not None and item.enabled and (item.clickable or item.is_branch)
+
+    def _digit_button(self, index: int) -> int:
+        return next((i for i, row in enumerate(self._slot_targets(index))
+                     if row.enabled and (row.clickable or row.is_branch)), -1)
 
     def _digit_target(self, index: int) -> MenuItem | None:
         """The entry the N-th digit points at (slot in a pie, row in a list)."""
         if self._mode == PIE:
-            targets = self._slot_targets(index)
-            return targets[0] if targets else None
+            button = self._digit_button(index)
+            return self._slot_targets(index)[button] if button >= 0 else None
         actionable = [i for i in range(len(self._rows)) if self._is_actionable(i)]
         if index >= len(actionable):
             return None
         return self._item_at_index(actionable[index])
 
     def _check_digits(self) -> bool:
-        """The 1..9 keys run the N-th entry.
-
-        In a pie the digit is printed on the slot button (Blender's shortcut); in
-        a list it is the N-th actionable row - not printed, to stay close to
-        3DCoat's own menu look.
-        """
-        for index in range(min(9, self._count_items())):
-            if is_key_down(VK_1 + index):
-                item = self._digit_target(index)
-                self.dismiss()
-                if item is not None and item.clickable:
-                    run_item(item)
-                return True
-        return False
+        return self._poll_keys()
 
     def _draw_scrollbar(self, painter: QPainter) -> None:
         """Thin indicator on the right: this panel holds more than it shows."""
@@ -1129,55 +1222,71 @@ class MenuPopup(QWidget):
         """Mouse wheel scrolls a long list (a pie never scrolls)."""
         if self._mode == PIE or not self._scroll_max:
             return
+        self._dwell.stop()
+        self._close_child()
         steps = event.angleDelta().y() / 120.0
         self._scroll = max(0, min(self._scroll_max,
                                   int(self._scroll - steps * theme.ROW_HEIGHT * 2)))
         self.update()
 
     def _on_poll(self) -> None:
-        """Per-frame health check: Escape and clicks outside close the menu.
-
-        The menu stays put when the hotkey is released - it closes when you pick
-        something, click away, or press Escape.
-        """
         try:
-            if self.is_child:
+            if self.is_child or not self.isVisible():
                 return
             if not self._transient:
-                # A preview shown by the editor: it stays until the editor closes
-                # it, and it never runs anything (no digit keys, no click-away).
-                self._sync_cursor()
+                # Preview keyboard input is explicitly forwarded by the editor.
                 return
             if not system.foreground_is_current_process():
-                # The user switched to another application - don't linger on top.
                 self.dismiss()
                 return
             self._sync_cursor()
-            if is_key_down(VK_ESCAPE):
-                self._escape()
-                return
-            self._poll_keys()
-            if self._check_digits():
-                return
             if self._click_outside():
                 self.dismiss()
+                return
+            if self._poll_keys():
+                self._release_armed = False
+                return
+            if self._release_armed and not is_key_down(self._trigger_vk):
+                self._release_armed = False
+                self._release_selection(_cursor_pos())
         except Exception:
             log("popup.poll failed", exc=True)
             self.dismiss()
 
-    def set_trigger_vk(self, vk: int) -> None:
-        """Remember the key that opened the menu.
+    def _release_selection(self, pos: QPoint) -> None:
+        """A tap, centre release or gap never runs the initial keyboard hover."""
+        if (self._anchor is not None and
+                (pos - self._anchor).manhattanLength() >= QApplication.startDragDistance()):
+            for panel in reversed(self.child_panels()):
+                if panel.isVisible() and panel.frameGeometry().contains(pos):
+                    index, item = panel._target_at(panel.mapFromGlobal(pos))
+                    if item is not None and item.clickable:
+                        panel._dispatch(index, item)
+                        return
+                    break
+        self.dismiss()
 
-        Kept for callers (the hotkey id that fired is still useful in logs), but
-        releasing it no longer runs or closes anything.
-        """
+    def set_trigger_vk(self, vk: int) -> None:
         self._trigger_vk = int(vk or 0)
+        self._keys_down = {key: is_key_down(key) for key in self._navigation_keys()}
+        if self._trigger_vk:
+            self._keys_down[self._trigger_vk] = True
+        self._release_armed = bool(self._transient and self._trigger_vk
+                                   and preferences.get("release_to_run") is True
+                                   and is_key_down(self._trigger_vk))
 
     def dismiss(self) -> None:
         """Close this panel and every panel below it, running nothing."""
         try:
             self._poll.stop()
+            self._dwell.stop()
             self._grace.stop()
+            self._press_pos = None
+            self._drag_slot = -1
+            self._keys_down.clear()
+            self._release_armed = False
+            self._hover = -1
+            self._hover_button = 0
             self._close_child()
             self.hide()
             self._trigger_vk = 0
@@ -1208,10 +1317,12 @@ class PopupManager:
         self._popup: MenuPopup | None = None
         self._app = None
 
-    def _ensure_app(self):
+    def ensure_app(self):
         app = QApplication.instance()
         if app is None:
             app = QApplication([])
+        if not isinstance(app, QApplication):
+            raise RuntimeError("A running Qt Widgets application is required")
         self._app = app
         return app
 
@@ -1246,7 +1357,7 @@ class PopupManager:
         until it is dismissed explicitly and never runs anything.
         """
         try:
-            self._ensure_app()
+            self.ensure_app()
             if self._popup is None:
                 self._popup = MenuPopup()
 
@@ -1258,13 +1369,6 @@ class PopupManager:
             if title and mode != PIE:
                 # A list shows its name as a title row; a pie paints it in the hole.
                 show_items = [title_item(title)] + show_items
-
-            if popup.isVisible():
-                popup.set_items(show_items)
-                popup.set_title(title)
-                popup.set_trigger_vk(trigger_vk)
-                popup.update()
-                return
 
             popup.set_items(show_items)
             popup.set_title(title)

@@ -18,8 +18,9 @@ if _ROOT not in sys.path:
 def _log_raw(message: str) -> None:
     """Append to CoatMenu.log without importing our package (it may be broken)."""
     try:
+        message = f"Python {sys.version.split()[0]} {sys.executable} | extension {_ROOT}\n{message}"
         path = os.environ.get("COATMENU_LOG_PATH") or os.path.join(
-            os.path.expanduser("~"), "Documents", "3DCoat", "CoatMenu.log"
+            os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(_ROOT)))), "CoatMenu.log"
         )
         with open(path, "a", encoding="utf-8") as fh:
             fh.write(f"[entry:CoatMenu_Editor] {message}\n")
@@ -67,13 +68,18 @@ def main() -> None:
 
     log("menu item: editor (cExtension " +
         ("loaded)" if "CoatMenu" in sys.modules else "NOT loaded)"))
-    show_editor()
+    try:
+        show_editor()
+    except RuntimeError as exc:
+        if "Qt Widgets application" not in str(exc):
+            raise
+        log(f"Editor unavailable: {exc}. Enable the QT extension.")
 
-
-_schedule_self_removal()
 
 try:
     main()
 except Exception:
     _log_raw("RUN FAILED\n" + traceback.format_exc())
     raise
+finally:
+    _schedule_self_removal()
